@@ -47,7 +47,11 @@ let cachedFolderId: string | null = null;
 let cachedSyncFileId: string | null = null;
 
 export function getGoogleClientId(): string {
-  return (import.meta.env.VITE_GOOGLE_CLIENT_ID as string | undefined)?.trim() || '';
+  const id =
+    (import.meta.env.VITE_GOOGLE_CLIENT_ID as string | undefined) ||
+    (import.meta.env.GOOGLE_CLIENT_ID as string | undefined) ||
+    '';
+  return id.trim();
 }
 
 export function isGoogleDriveConfigured(): boolean {
