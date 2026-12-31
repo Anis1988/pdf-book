@@ -16,12 +16,34 @@ interface SidebarDrawerProps {
   bookmarks: BookmarkItem[];
   notes: PageNote[];
   strokes: PageStroke[];
+  searchHighlightQuery: string;
   onTabChange: (tab: 'outline' | 'bookmarks' | 'notes' | 'search') => void;
   onSelectPage: (page: number) => void;
+  onSelectSearchMatch: (page: number, query: string) => void;
+  onClearSearchHighlight: () => void;
   onRemoveBookmark: (page: number) => void;
   onDeleteNote: (id: string) => void;
   onExportNotes: () => void;
   onClose: () => void;
+}
+
+function renderHighlightedSnippet(snippet: string, query: string) {
+  const trimmed = query.trim();
+  if (!trimmed) return snippet;
+  const escaped = trimmed.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const parts = snippet.split(new RegExp(`(${escaped})`, 'gi'));
+  return parts.map((part, i) =>
+    part.toLowerCase() === trimmed.toLowerCase() ? (
+      <mark
+        key={i}
+        className="rounded-xs bg-amber-400/30 px-0.5 font-medium text-amber-200"
+      >
+        {part}
+      </mark>
+    ) : (
+      <React.Fragment key={i}>{part}</React.Fragment>
+    )
+  );
 }
 
 export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
@@ -32,18 +54,31 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
   bookmarks,
   notes,
   strokes,
+  searchHighlightQuery,
   onTabChange,
   onSelectPage,
+  onSelectSearchMatch,
+  onClearSearchHighlight,
   onRemoveBookmark,
   onDeleteNote,
   onExportNotes,
   onClose,
 }) => {
-  const [query, setQuery] = useState('');
+  const [query, setQuery] = useState(searchHighlightQuery);
+  const [lastSearchedQuery, setLastSearchedQuery] = useState('');
   const [results, setResults] = useState<SearchMatch[]>([]);
   const [searching, setSearching] = useState(false);
   const [progress, setProgress] = useState<{ checked: number; total: number } | null>(null);
   const searchAbortRef = useRef<AbortController | null>(null);
+
+  // Reset search results when switching to a different book
+  useEffect(() => {
+    setQuery('');
+    setLastSearchedQuery('');
+    setResults([]);
+    setSearching(false);
+    setProgress(null);
+  }, [book.id]);
 
   useEffect(() => {
     return () => {
@@ -55,19 +90,21 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
 
   const runSearch = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!book.search || !query.trim()) return;
+    const trimmed = query.trim();
+    if (!book.search || !trimmed) return;
 
     searchAbortRef.current?.abort();
     const controller = new AbortController();
     searchAbortRef.current = controller;
 
     setSearching(true);
+    setLastSearchedQuery(trimmed);
     setResults([]);
     setProgress({ checked: 0, total: book.pageCount });
 
     try {
       const matches = await book.search(
-        query,
+        trimmed,
         (checked, total) => {
           if (!controller.signal.aborted) {
             setProgress({ checked, total });
@@ -297,7 +334,12 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
                 <input
                   type="text"
                   value={query}
-                  onChange={(e) => setQuery(e.target.value)}
+                  onChange={(e) => {
+                    setQuery(e.target.value);
+                    if (!e.target.value.trim()) {
+                      onClearSearchHighlight();
+                    }
+                  }}
                   placeholder="Find text across pages..."
                   className="flex-1 rounded-lg border border-slate-700 bg-slate-900/90 px-3 py-2 text-sm text-slate-100 placeholder:text-slate-500 focus:border-sky-400 focus:outline-none"
                 />
@@ -309,6 +351,21 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
                   Find
                 </button>
               </form>
+
+              {searchHighlightQuery && (
+                <div className="flex items-center justify-between rounded-lg border border-amber-400/30 bg-amber-400/10 px-3 py-1.5 text-xs text-amber-200">
+                  <span className="truncate">
+                    Highlighting &ldquo;{searchHighlightQuery}&rdquo;
+                  </span>
+                  <button
+                    type="button"
+                    onClick={onClearSearchHighlight}
+                    className="ml-2 shrink-0 cursor-pointer text-amber-300 hover:underline"
+                  >
+                    Clear
+                  </button>
+                </div>
+              )}
 
               {searching && progress && (
                 <div className="space-y-1.5 px-1">
@@ -335,20 +392,26 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
                     key={`${match.page}-${idx}`}
                     type="button"
                     onClick={() => {
-                      onSelectPage(match.page);
+                      onSelectSearchMatch(match.page, lastSearchedQuery || query.trim());
                       onClose();
                     }}
-                    className="flex w-full cursor-pointer flex-col gap-1 rounded-lg border border-slate-800/80 bg-slate-900/50 px-3 py-2 text-left transition-colors duration-150 hover:border-sky-400/40 hover:bg-sky-950/30"
+                    className={`flex w-full cursor-pointer flex-col gap-1 rounded-lg border px-3 py-2 text-left transition-colors duration-150 ${
+                      currentPage === match.page && searchHighlightQuery
+                        ? 'border-amber-400/50 bg-amber-400/10'
+                        : 'border-slate-800/80 bg-slate-900/50 hover:border-sky-400/40 hover:bg-sky-950/30'
+                    }`}
                   >
                     <span className="tabular-nums text-xs font-medium text-sky-300">
                       Page {match.page}
                     </span>
-                    <span className="line-clamp-2 text-xs text-slate-300">{match.snippet}</span>
+                    <span className="line-clamp-2 text-xs text-slate-300">
+                      {renderHighlightedSnippet(match.snippet, lastSearchedQuery || query)}
+                    </span>
                   </button>
                 ))}
-                {!searching && query.trim() && results.length === 0 && (
+                {!searching && lastSearchedQuery && results.length === 0 && (
                   <p className="py-6 text-center text-sm text-slate-400">
-                    No matches found for &ldquo;{query}&rdquo;.
+                    No matches found for &ldquo;{lastSearchedQuery}&rdquo;.
                   </p>
                 )}
               </div>

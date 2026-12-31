@@ -1,6 +1,11 @@
 import JSZip from 'jszip';
 import * as pdfjsLib from 'pdfjs-dist';
-import type { BookDocument, OutlineItem, SearchMatch } from '../types/book';
+import type {
+  BookDocument,
+  OutlineItem,
+  SearchHighlightRect,
+  SearchMatch,
+} from '../types/book';
 import { PageRenderCache } from './renderCache';
 
 // Bundle the PDF.js worker cleanly with Vite for zero-CDN Vercel deployments
@@ -200,6 +205,103 @@ async function createPdfBook(file: File): Promise<BookDocument> {
     return results;
   };
 
+  const getSearchHighlights = async (
+    pageNumber: number,
+    query: string,
+    signal?: AbortSignal
+  ): Promise<SearchHighlightRect[]> => {
+    const trimmed = query.trim().toLowerCase();
+    if (!trimmed) return [];
+    const safePage = Math.max(1, Math.min(pageCount, pageNumber));
+    if (signal?.aborted) return [];
+
+    const page = await pdf.getPage(safePage);
+    try {
+      if (signal?.aborted) return [];
+      const viewport = page.getViewport({ scale: 1 });
+      const textContent = await page.getTextContent();
+      if (signal?.aborted) return [];
+
+      type PdfSpan = {
+        str: string;
+        transform: number[];
+        width: number;
+        height: number;
+      };
+
+      const spans: PdfSpan[] = [];
+      let fullLower = '';
+      const charMap: Array<{ spanIdx: number; charIdx: number } | null> = [];
+
+      for (const rawItem of textContent.items) {
+        if (!('str' in rawItem) || !rawItem.str) continue;
+        const spanIdx = spans.length;
+        spans.push({
+          str: rawItem.str,
+          transform: rawItem.transform,
+          width: rawItem.width,
+          height: rawItem.height,
+        });
+        const lowerStr = rawItem.str.toLowerCase();
+        for (let i = 0; i < lowerStr.length; i++) {
+          fullLower += lowerStr[i];
+          charMap.push({ spanIdx, charIdx: i });
+        }
+        // Virtual space between PDF text spans so multi-word queries match seamlessly
+        fullLower += ' ';
+        charMap.push(null);
+      }
+
+      const rects: SearchHighlightRect[] = [];
+      let searchFrom = 0;
+      while (searchFrom < fullLower.length) {
+        const hitIdx = fullLower.indexOf(trimmed, searchFrom);
+        if (hitIdx === -1) break;
+        searchFrom = hitIdx + Math.max(1, trimmed.length);
+
+        const perSpan = new Map<number, { start: number; end: number }>();
+        for (let k = hitIdx; k < hitIdx + trimmed.length; k++) {
+          const ref = charMap[k];
+          if (!ref) continue;
+          const existing = perSpan.get(ref.spanIdx);
+          if (!existing) {
+            perSpan.set(ref.spanIdx, { start: ref.charIdx, end: ref.charIdx + 1 });
+          } else {
+            existing.end = Math.max(existing.end, ref.charIdx + 1);
+          }
+        }
+
+        for (const [spanIdx, range] of perSpan.entries()) {
+          const span = spans[spanIdx];
+          const len = Math.max(1, span.str.length);
+          const tx = pdfjsLib.Util.transform(viewport.transform, span.transform);
+          const fontHeight = Math.hypot(tx[2], tx[3]) || Math.abs(span.height) || 12;
+          const spanWidth = Math.abs(span.width) || fontHeight * len * 0.52;
+
+          const fracStart = range.start / len;
+          const fracEnd = range.end / len;
+
+          const rawX = tx[4] + spanWidth * fracStart;
+          const rawW = Math.max(4, spanWidth * (fracEnd - fracStart));
+          const rawY = tx[5] - fontHeight * 0.88;
+          const rawH = fontHeight * 1.18;
+
+          const padX = Math.max(1.5, fontHeight * 0.14);
+          const x = Math.max(0, Math.min(1, (rawX - padX) / viewport.width));
+          const y = Math.max(0, Math.min(1, rawY / viewport.height));
+          const w = Math.max(0.006, Math.min(1 - x, (rawW + padX * 2) / viewport.width));
+          const h = Math.max(0.008, Math.min(1 - y, rawH / viewport.height));
+
+          rects.push({ x, y, w, h });
+        }
+      }
+
+      return rects;
+    } finally {
+      page.cleanup();
+    }
+  };
+
   return {
     id: fingerprintFile(file.name, file.size, String(pageCount)),
     title: file.name.replace(/\.pdf$/i, ''),
@@ -209,6 +311,7 @@ async function createPdfBook(file: File): Promise<BookDocument> {
     outline,
     renderPage,
     search,
+    getSearchHighlights,
     destroy: () => {
       mainCache.clear();
       thumbCache.clear();
@@ -433,6 +536,48 @@ async function createTextBook(file: File): Promise<BookDocument> {
         }
       });
       return matches;
+    },
+    getSearchHighlights: async (pageNumber, query) => {
+      const q = query.trim().toLowerCase();
+      if (!q) return [];
+      const safe = Math.max(1, Math.min(pages.length, pageNumber));
+      const pageLines = pages[safe - 1] ?? [];
+      const rects: SearchHighlightRect[] = [];
+
+      const baseW = 1000;
+      const baseH = Math.round(1000 / 0.72);
+      const canvas = document.createElement('canvas');
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return [];
+
+      let y = 136;
+      const lineH = 33;
+      for (const rawLine of pageLines) {
+        const isHeading = /^#{1,3}\s+/.test(rawLine);
+        const displayLine = rawLine.replace(/^#{1,3}\s+/, '');
+        const lowerLine = displayLine.toLowerCase();
+        ctx.font = isHeading
+          ? '700 24px "Space Grotesk", sans-serif'
+          : '400 19px "Inter", sans-serif';
+
+        let from = 0;
+        while (from < lowerLine.length) {
+          const idx = lowerLine.indexOf(q, from);
+          if (idx === -1) break;
+          from = idx + Math.max(1, q.length);
+          const prefixW = ctx.measureText(displayLine.slice(0, idx)).width;
+          const matchW = ctx.measureText(displayLine.slice(idx, idx + q.length)).width;
+          const fontH = isHeading ? 26 : 21;
+          rects.push({
+            x: Math.max(0, (72 + prefixW - 3) / baseW),
+            y: Math.max(0, (y - fontH * 0.85) / baseH),
+            w: Math.min(1, (matchW + 6) / baseW),
+            h: (fontH * 1.15) / baseH,
+          });
+        }
+        y += lineH;
+      }
+      return rects;
     },
     destroy: () => cache.clear(),
   };

@@ -44,6 +44,14 @@ export interface SearchMatch {
   snippet: string;
 }
 
+export interface SearchHighlightRect {
+  /** Normalized 0..1 coordinates relative to the page dimensions */
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
 export interface LibraryEntry {
   id: string;
   title: string;
@@ -88,5 +96,10 @@ export interface BookDocument {
     onProgress?: (checked: number, total: number) => void,
     signal?: AbortSignal
   ) => Promise<SearchMatch[]>;
+  getSearchHighlights?: (
+    pageNumber: number,
+    query: string,
+    signal?: AbortSignal
+  ) => Promise<SearchHighlightRect[]>;
   destroy: () => void;
 }

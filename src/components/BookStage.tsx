@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ChevronLeft, ChevronRight, Move } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Move, Search, X } from 'lucide-react';
 import type {
   AnnotationTool,
   BookDocument,
@@ -7,6 +7,7 @@ import type {
   PageNote,
   PageStroke,
   ReadingTheme,
+  SearchHighlightRect,
   ViewMode,
 } from '../types/book';
 import { PageAnnotationOverlay } from './PageAnnotationOverlay';
@@ -18,6 +19,7 @@ interface BookStageProps {
   readingTheme: ReadingTheme;
   zoom: number;
   isFullscreen: boolean;
+  searchHighlightQuery: string;
   annotationTool: AnnotationTool;
   activeColor: HighlightColor;
   notes: PageNote[];
@@ -29,6 +31,7 @@ interface BookStageProps {
   onPrev: () => void;
   onFlipComplete: () => void;
   onZoomChange: (nextZoom: number) => void;
+  onClearSearchHighlight: () => void;
   onAddNote: (page: number, x: number, y: number, color: HighlightColor) => string;
   onUpdateNote: (id: string, text: string) => void;
   onDeleteNote: (id: string) => void;
@@ -42,6 +45,7 @@ interface PageSurfaceProps {
   readingTheme: ReadingTheme;
   side: 'left' | 'right' | 'single';
   canTurn?: boolean;
+  searchHighlightQuery?: string;
   annotationTool?: AnnotationTool;
   activeColor?: HighlightColor;
   notes?: PageNote[];
@@ -65,6 +69,7 @@ const PageSurface: React.FC<PageSurfaceProps> = ({
   readingTheme,
   side,
   canTurn = false,
+  searchHighlightQuery = '',
   annotationTool = 'none',
   activeColor = 'cyan',
   notes = [],
@@ -76,6 +81,7 @@ const PageSurface: React.FC<PageSurfaceProps> = ({
 }) => {
   const [src, setSrc] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [highlightRects, setHighlightRects] = useState<SearchHighlightRect[]>([]);
 
   useEffect(() => {
     if (!pageNumber || pageNumber < 1 || pageNumber > book.pageCount) {
@@ -106,6 +112,32 @@ const PageSurface: React.FC<PageSurfaceProps> = ({
     };
   }, [book, pageNumber, targetWidth]);
 
+  useEffect(() => {
+    const q = searchHighlightQuery.trim();
+    if (!q || !pageNumber || !book.getSearchHighlights) {
+      setHighlightRects([]);
+      return;
+    }
+
+    const controller = new AbortController();
+    book
+      .getSearchHighlights(pageNumber, q, controller.signal)
+      .then((rects) => {
+        if (!controller.signal.aborted) {
+          setHighlightRects(rects);
+        }
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) {
+          setHighlightRects([]);
+        }
+      });
+
+    return () => {
+      controller.abort();
+    };
+  }, [book, pageNumber, searchHighlightQuery]);
+
   if (!pageNumber || pageNumber < 1 || pageNumber > book.pageCount) {
     return (
       <div className="relative flex h-full w-full items-center justify-center bg-[#070b14]">
@@ -131,6 +163,24 @@ const PageSurface: React.FC<PageSurfaceProps> = ({
         <div className="flex flex-col items-center gap-3 text-slate-500">
           <div className="h-6 w-6 animate-spin rounded-full border-2 border-sky-400/20 border-t-sky-400" />
           <span className="tabular-nums text-xs">Rendering page {pageNumber}</span>
+        </div>
+      )}
+
+      {/* Active Search Match Highlights */}
+      {highlightRects.length > 0 && (
+        <div className="pointer-events-none absolute inset-0 z-10">
+          {highlightRects.map((rect, idx) => (
+            <div
+              key={idx}
+              style={{
+                left: `${rect.x * 100}%`,
+                top: `${rect.y * 100}%`,
+                width: `${rect.w * 100}%`,
+                height: `${rect.h * 100}%`,
+              }}
+              className="absolute rounded-[2px] bg-amber-300/45 ring-1 ring-amber-300/90 shadow-[0_0_12px_rgba(251,191,36,0.55)]"
+            />
+          ))}
         </div>
       )}
 
@@ -203,6 +253,7 @@ export const BookStage: React.FC<BookStageProps> = ({
   readingTheme,
   zoom,
   isFullscreen,
+  searchHighlightQuery,
   annotationTool,
   activeColor,
   notes,
@@ -214,6 +265,7 @@ export const BookStage: React.FC<BookStageProps> = ({
   onPrev,
   onFlipComplete,
   onZoomChange,
+  onClearSearchHighlight,
   onAddNote,
   onUpdateNote,
   onDeleteNote,
@@ -692,8 +744,26 @@ export const BookStage: React.FC<BookStageProps> = ({
           : ''
       }`}
     >
-      {/* Subtle Pan Hint Pill when zoomed in (hidden in fullscreen for maximum reading space) */}
-      {!isFullscreen && zoom > 1 && annotationTool === 'none' && (
+      {/* Active Search Highlight Pill */}
+      {searchHighlightQuery && (
+        <div className="glass-hud absolute top-3 left-1/2 z-30 flex -translate-x-1/2 items-center gap-2 rounded-full border border-amber-400/40 bg-slate-950/85 px-3 py-1 text-xs text-amber-200">
+          <Search className="h-3.5 w-3.5 text-amber-300" />
+          <span className="max-w-44 truncate">
+            Highlighting &ldquo;{searchHighlightQuery}&rdquo;
+          </span>
+          <button
+            type="button"
+            onClick={onClearSearchHighlight}
+            aria-label="Clear search highlight"
+            className="flex h-4 w-4 cursor-pointer items-center justify-center rounded-full text-amber-300 hover:bg-amber-400/20"
+          >
+            <X className="h-3 w-3" />
+          </button>
+        </div>
+      )}
+
+      {/* Subtle Pan Hint Pill when zoomed in (hidden in fullscreen or when search pill is shown) */}
+      {!isFullscreen && !searchHighlightQuery && zoom > 1 && annotationTool === 'none' && (
         <div className="glass-hud pointer-events-none absolute top-3 left-1/2 z-30 hidden -translate-x-1/2 items-center gap-2 rounded-full border border-sky-400/30 px-3 py-1 text-xs text-sky-200 sm:flex">
           <Move className="h-3.5 w-3.5 text-sky-300" />
           <span>Drag or scroll to move around · Double-click to reset</span>
@@ -759,6 +829,7 @@ export const BookStage: React.FC<BookStageProps> = ({
                 readingTheme={readingTheme}
                 side="left"
                 canTurn={canGoPrev && zoom <= 1}
+                searchHighlightQuery={searchHighlightQuery}
                 annotationTool={annotationTool}
                 activeColor={activeColor}
                 notes={notesFor(spread.left)}
@@ -792,6 +863,7 @@ export const BookStage: React.FC<BookStageProps> = ({
                 readingTheme={readingTheme}
                 side="right"
                 canTurn={canGoNext && zoom <= 1}
+                searchHighlightQuery={searchHighlightQuery}
                 annotationTool={annotationTool}
                 activeColor={activeColor}
                 notes={notesFor(spread.right)}
@@ -955,6 +1027,7 @@ export const BookStage: React.FC<BookStageProps> = ({
               targetWidth={renderTargetWidth}
               readingTheme={readingTheme}
               side="single"
+              searchHighlightQuery={searchHighlightQuery}
               annotationTool={annotationTool}
               activeColor={activeColor}
               notes={notesFor(currentPage)}

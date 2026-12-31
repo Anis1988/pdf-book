@@ -92,6 +92,7 @@ export function App() {
   const [sidebarTab, setSidebarTab] = useState<'outline' | 'bookmarks' | 'notes' | 'search'>(
     'outline'
   );
+  const [searchHighlightQuery, setSearchHighlightQuery] = useState('');
   const [thumbnailsOpen, setThumbnailsOpen] = useState(false);
 
   // 3D page-flip animation state
@@ -292,6 +293,7 @@ export function App() {
       saveStrokes(nextBook.id, finalStrokes);
 
       setAnnotationTool('none');
+      setSearchHighlightQuery('');
       setFlipDirection(null);
       setPrevSpread(null);
       setSidebarOpen(false);
@@ -671,6 +673,9 @@ export function App() {
         setAnnotationTool('none');
         setSidebarOpen(false);
         setThumbnailsOpen(false);
+        if (searchHighlightQuery) {
+          setSearchHighlightQuery('');
+        }
         if (isFullscreen) {
           setIsFullscreen(false);
         }
@@ -683,6 +688,7 @@ export function App() {
     book,
     zoom,
     isFullscreen,
+    searchHighlightQuery,
     handleNext,
     handlePrev,
     jumpToPage,
@@ -771,6 +777,7 @@ export function App() {
             document.exitFullscreen().catch(() => {});
           }
           setIsFullscreen(false);
+          setSearchHighlightQuery('');
           book.destroy();
           setBook(null);
           refreshLibrary();
@@ -790,6 +797,7 @@ export function App() {
           readingTheme={readingTheme}
           zoom={zoom}
           isFullscreen={isFullscreen}
+          searchHighlightQuery={searchHighlightQuery}
           annotationTool={annotationTool}
           activeColor={activeColor}
           notes={notes}
@@ -804,6 +812,7 @@ export function App() {
             setPrevSpread(null);
           }}
           onZoomChange={handleZoomChange}
+          onClearSearchHighlight={() => setSearchHighlightQuery('')}
           onAddNote={handleAddNote}
           onUpdateNote={handleUpdateNote}
           onDeleteNote={handleDeleteNote}
@@ -819,8 +828,14 @@ export function App() {
         bookmarks={bookmarks}
         notes={notes}
         strokes={strokes}
+        searchHighlightQuery={searchHighlightQuery}
         onTabChange={setSidebarTab}
         onSelectPage={jumpToPage}
+        onSelectSearchMatch={(page, q) => {
+          setSearchHighlightQuery(q);
+          jumpToPage(page);
+        }}
+        onClearSearchHighlight={() => setSearchHighlightQuery('')}
         onRemoveBookmark={handleRemoveBookmark}
         onDeleteNote={handleDeleteNote}
         onExportNotes={handleExportNotes}
