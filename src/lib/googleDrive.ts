@@ -6,8 +6,12 @@ const DRIVE_UPLOAD_BASE = 'https://www.googleapis.com/upload/drive/v3';
 const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive';
 const LIBRARY_FOLDER_NAME = 'AetherFolio Library';
 const SYNC_FILENAME = 'aetherfolio-sync.json';
-const SESSION_TOKEN_KEY = 'aetherfolio:gdrive-token';
-const SESSION_EXPIRY_KEY = 'aetherfolio:gdrive-expiry';
+
+// Persisted in localStorage so the user stays signed in across tab closes & device restarts
+const TOKEN_KEY = 'aetherfolio:gdrive-token';
+const EXPIRY_KEY = 'aetherfolio:gdrive-expiry';
+const AUTO_CONNECT_KEY = 'aetherfolio:gdrive-autoconnect';
+const SILENT_RETRY_TS_KEY = 'aetherfolio:gdrive-silent-retry';
 
 const SUPPORTED_BOOK_RE = /\.(pdf|cbz|zip|txt|md|markdown)$/i;
 
@@ -16,6 +20,7 @@ let cachedTokenExpiry = 0;
 let cachedFolderId: string | null = null;
 let cachedSyncFileId: string | null = null;
 let lastOAuthHashError: string | null = null;
+let refreshPromise: Promise<string | null> | null = null;
 
 export function getGoogleClientId(): string {
   const id =
@@ -29,26 +34,36 @@ export function isGoogleDriveConfigured(): boolean {
   return Boolean(getGoogleClientId());
 }
 
+export function isDriveAutoConnectEnabled(): boolean {
+  try {
+    return localStorage.getItem(AUTO_CONNECT_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
+
 export function consumeOAuthRedirectError(): string | null {
   const err = lastOAuthHashError;
   lastOAuthHashError = null;
   return err;
 }
 
-function saveSessionToken(token: string, expiresInSec: number): void {
+function savePersistentToken(token: string, expiresInSec: number): void {
   const expiry = Date.now() + expiresInSec * 1000;
   cachedAccessToken = token;
   cachedTokenExpiry = expiry;
   try {
-    sessionStorage.setItem(SESSION_TOKEN_KEY, token);
-    sessionStorage.setItem(SESSION_EXPIRY_KEY, String(expiry));
+    localStorage.setItem(TOKEN_KEY, token);
+    localStorage.setItem(EXPIRY_KEY, String(expiry));
+    localStorage.setItem(AUTO_CONNECT_KEY, 'true');
+    sessionStorage.removeItem(SILENT_RETRY_TS_KEY);
   } catch {
     // ignore
   }
 }
 
 /**
- * Checks URL hash for a fresh Google OAuth redirect token first, then falls back to sessionStorage.
+ * Checks URL hash for a fresh Google OAuth redirect token first, then falls back to localStorage.
  */
 export function restoreSavedDriveSession(): string | null {
   if (typeof window !== 'undefined' && window.location.hash.length > 1) {
@@ -58,27 +73,29 @@ export function restoreSavedDriveSession(): string | null {
     const expiresIn = Number(params.get('expires_in') || '3500');
 
     if (hashToken || hashError) {
-      // Strip OAuth tokens/errors from the address bar cleanly
       window.history.replaceState(null, '', window.location.pathname + window.location.search);
     }
 
     if (hashError) {
-      lastOAuthHashError =
-        hashError === 'access_denied'
-          ? 'Google Drive sign-in was cancelled.'
-          : `Google sign-in error: ${hashError}`;
+      // Ignore silent auto-refresh errors cleanly without nagging the user
+      if (hashError !== 'interaction_required' && hashError !== 'login_required') {
+        lastOAuthHashError =
+          hashError === 'access_denied'
+            ? 'Google Drive sign-in was cancelled.'
+            : `Google sign-in error: ${hashError}`;
+      }
       return null;
     }
 
     if (hashToken) {
-      saveSessionToken(hashToken, Number.isFinite(expiresIn) ? expiresIn : 3500);
+      savePersistentToken(hashToken, Number.isFinite(expiresIn) ? expiresIn : 3500);
       return hashToken;
     }
   }
 
   try {
-    const token = sessionStorage.getItem(SESSION_TOKEN_KEY);
-    const expiry = Number(sessionStorage.getItem(SESSION_EXPIRY_KEY) || '0');
+    const token = localStorage.getItem(TOKEN_KEY);
+    const expiry = Number(localStorage.getItem(EXPIRY_KEY) || '0');
     if (token && Date.now() < expiry - 60_000) {
       cachedAccessToken = token;
       cachedTokenExpiry = expiry;
@@ -103,15 +120,31 @@ export function signOutGoogleDrive(): void {
   cachedFolderId = null;
   cachedSyncFileId = null;
   try {
-    sessionStorage.removeItem(SESSION_TOKEN_KEY);
-    sessionStorage.removeItem(SESSION_EXPIRY_KEY);
+    localStorage.removeItem(TOKEN_KEY);
+    localStorage.removeItem(EXPIRY_KEY);
+    localStorage.removeItem(AUTO_CONNECT_KEY);
+    sessionStorage.removeItem(SILENT_RETRY_TS_KEY);
   } catch {
     // ignore
   }
 }
 
+function buildOAuthUrl(promptMode: 'select_account' | 'none'): string {
+  const clientId = getGoogleClientId();
+  const redirectUri = window.location.origin;
+  const params = new URLSearchParams({
+    client_id: clientId,
+    redirect_uri: redirectUri,
+    response_type: 'token',
+    scope: DRIVE_SCOPE,
+    include_granted_scopes: 'true',
+    prompt: promptMode,
+  });
+  return `${GOOGLE_OAUTH_URL}?${params.toString()}`;
+}
+
 /**
- * Starts a clean full-page OAuth 2.0 redirect to Google (no popups, no external JS SDK).
+ * Starts a clean full-page OAuth 2.0 redirect to Google (no popups, works on mobile & desktop).
  */
 export async function connectGoogleDrive(): Promise<void> {
   const clientId = getGoogleClientId();
@@ -121,32 +154,130 @@ export async function connectGoogleDrive(): Promise<void> {
     );
   }
 
-  const redirectUri = window.location.origin;
-  const params = new URLSearchParams({
-    client_id: clientId,
-    redirect_uri: redirectUri,
-    response_type: 'token',
-    scope: DRIVE_SCOPE,
-    include_granted_scopes: 'true',
-    prompt: 'select_account',
+  try {
+    localStorage.setItem(AUTO_CONNECT_KEY, 'true');
+  } catch {
+    // ignore
+  }
+
+  window.location.assign(buildOAuthUrl('select_account'));
+}
+
+/**
+ * Attempts to silently refresh an expired Google OAuth token when auto-connect is enabled,
+ * keeping the user connected indefinitely until they manually turn it off.
+ */
+export async function trySilentDriveReconnect(): Promise<string | null> {
+  const existing = getActiveAccessToken();
+  if (existing) return existing;
+
+  if (!isDriveAutoConnectEnabled() || !isGoogleDriveConfigured()) {
+    return null;
+  }
+
+  if (refreshPromise) return refreshPromise;
+
+  refreshPromise = new Promise<string | null>((resolve) => {
+    // Guard against rapid redirect loops (max 1 silent redirect attempt per 60s)
+    let lastAttempt = 0;
+    try {
+      lastAttempt = Number(sessionStorage.getItem(SILENT_RETRY_TS_KEY) || '0');
+    } catch {
+      // ignore
+    }
+
+    // Try a hidden same-origin-redirect iframe first (zero page reload!)
+    const iframe = document.createElement('iframe');
+    iframe.style.display = 'none';
+    iframe.src = buildOAuthUrl('none');
+
+    let settled = false;
+    const cleanup = (token: string | null) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timeoutId);
+      try {
+        iframe.remove();
+      } catch {
+        // ignore
+      }
+      refreshPromise = null;
+      resolve(token);
+    };
+
+    const timeoutId = window.setTimeout(() => {
+      // Fallback: if browser blocks third-party cookies in hidden iframe, do a seamless silent top-level redirect once
+      if (Date.now() - lastAttempt > 60_000) {
+        try {
+          sessionStorage.setItem(SILENT_RETRY_TS_KEY, String(Date.now()));
+        } catch {
+          // ignore
+        }
+        window.location.assign(buildOAuthUrl('none'));
+      }
+      cleanup(null);
+    }, 4500);
+
+    iframe.onload = () => {
+      try {
+        const hash = iframe.contentWindow?.location?.hash || '';
+        if (hash.length > 1) {
+          const params = new URLSearchParams(hash.slice(1));
+          const token = params.get('access_token');
+          const expiresIn = Number(params.get('expires_in') || '3500');
+          if (token) {
+            savePersistentToken(token, Number.isFinite(expiresIn) ? expiresIn : 3500);
+            cleanup(token);
+            return;
+          }
+        }
+      } catch {
+        // Cross-origin while still on accounts.google.com — wait for redirect back to our origin
+      }
+    };
+
+    document.body.appendChild(iframe);
   });
 
-  window.location.assign(`${GOOGLE_OAUTH_URL}?${params.toString()}`);
+  return refreshPromise;
+}
+
+async function ensureFreshToken(): Promise<string> {
+  const active = getActiveAccessToken();
+  if (active) return active;
+  const refreshed = await trySilentDriveReconnect();
+  if (refreshed) return refreshed;
+  throw new Error('Google Drive session expired. Click Connect Google Drive to reconnect.');
 }
 
 async function driveFetch(url: string, init: RequestInit = {}): Promise<Response> {
-  const token = getActiveAccessToken();
-  if (!token) {
-    throw new Error('Google Drive session expired. Please reconnect.');
+  let token = await ensureFreshToken();
+
+  const makeReq = (bearer: string) => {
+    const headers = new Headers(init.headers);
+    headers.set('Authorization', `Bearer ${bearer}`);
+    return fetch(url, { ...init, headers });
+  };
+
+  let resp = await makeReq(token);
+  if (resp.status === 401 && isDriveAutoConnectEnabled()) {
+    cachedAccessToken = null;
+    cachedTokenExpiry = 0;
+    try {
+      localStorage.removeItem(TOKEN_KEY);
+      localStorage.removeItem(EXPIRY_KEY);
+    } catch {
+      // ignore
+    }
+    const refreshed = await trySilentDriveReconnect();
+    if (refreshed) {
+      token = refreshed;
+      resp = await makeReq(token);
+    }
   }
 
-  const headers = new Headers(init.headers);
-  headers.set('Authorization', `Bearer ${token}`);
-
-  const resp = await fetch(url, { ...init, headers });
   if (resp.status === 401) {
-    signOutGoogleDrive();
-    throw new Error('Google Drive session expired. Please click Connect Google Drive again.');
+    throw new Error('Google Drive session expired. Click Connect Google Drive to reconnect.');
   }
   return resp;
 }
@@ -219,16 +350,12 @@ export async function listDriveBooks(): Promise<DriveBookFile[]> {
     }));
 }
 
-/**
- * Resumable upload to Google Drive so massive 100MB-1GB+ PDFs upload reliably with progress.
- */
 export async function uploadBookToDrive(
   file: File,
   onProgress?: (pct: number) => void
 ): Promise<DriveBookFile> {
   const folderId = await ensureLibraryFolder();
-  const token = getActiveAccessToken();
-  if (!token) throw new Error('Not signed in to Google Drive.');
+  const token = await ensureFreshToken();
 
   const existingBooks = await listDriveBooks();
   const duplicate = existingBooks.find(
@@ -305,9 +432,7 @@ export async function downloadDriveBook(
   driveFile: DriveBookFile,
   onProgress?: (pct: number) => void
 ): Promise<File> {
-  const token = getActiveAccessToken();
-  if (!token) throw new Error('Not signed in to Google Drive.');
-
+  const token = await ensureFreshToken();
   const url = `${DRIVE_API_BASE}/files/${encodeURIComponent(driveFile.id)}?alt=media`;
 
   return new Promise<File>((resolve, reject) => {
@@ -332,9 +457,6 @@ export async function downloadDriveBook(
         });
         onProgress?.(100);
         resolve(file);
-      } else if (xhr.status === 401) {
-        signOutGoogleDrive();
-        reject(new Error('Google Drive session expired. Please reconnect.'));
       } else {
         reject(new Error(`Failed to download book from Google Drive (HTTP ${xhr.status}).`));
       }

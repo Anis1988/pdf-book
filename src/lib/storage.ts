@@ -5,6 +5,28 @@ const BOOKMARKS_PREFIX = 'aetherfolio:bookmarks:';
 const NOTES_PREFIX = 'aetherfolio:notes:';
 const STROKES_PREFIX = 'aetherfolio:strokes:';
 const THEME_KEY = 'aetherfolio:reading-theme';
+const ZOOM_KEY = 'aetherfolio:reading-zoom';
+
+export function loadReadingZoom(): number {
+  try {
+    const raw = localStorage.getItem(ZOOM_KEY);
+    const parsed = raw ? Number.parseFloat(raw) : 1;
+    if (Number.isFinite(parsed) && parsed >= 1 && parsed <= 3.5) {
+      return Number(parsed.toFixed(2));
+    }
+    return 1;
+  } catch {
+    return 1;
+  }
+}
+
+export function saveReadingZoom(zoom: number): void {
+  try {
+    localStorage.setItem(ZOOM_KEY, String(Number(zoom.toFixed(2))));
+  } catch {
+    // ignore
+  }
+}
 
 export function loadReadingProgress(docId: string): number {
   try {

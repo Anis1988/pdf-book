@@ -11,12 +11,14 @@ import {
   deleteDriveFile,
   downloadDriveBook,
   getActiveAccessToken,
+  isDriveAutoConnectEnabled,
   isGoogleDriveConfigured,
   listDriveBooks,
   loadCloudSyncState,
   restoreSavedDriveSession,
   saveCloudSyncState,
   signOutGoogleDrive,
+  trySilentDriveReconnect,
   uploadBookToDrive,
 } from './lib/googleDrive';
 import {
@@ -33,11 +35,13 @@ import {
   loadNotes,
   loadReadingProgress,
   loadReadingTheme,
+  loadReadingZoom,
   loadStrokes,
   saveBookmarks,
   saveNotes,
   saveReadingProgress,
   saveReadingTheme,
+  saveReadingZoom,
   saveStrokes,
 } from './lib/storage';
 import type {
@@ -62,7 +66,7 @@ export function App() {
     typeof window !== 'undefined' && window.innerWidth < 860 ? 'single' : 'spread'
   );
   const [readingTheme, setReadingTheme] = useState<ReadingTheme>(() => loadReadingTheme());
-  const [zoom, setZoom] = useState(1);
+  const [zoom, setZoom] = useState<number>(() => loadReadingZoom());
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
@@ -97,6 +101,13 @@ export function App() {
     null
   );
 
+  // Persistent zoom handler — keeps zoom across all pages, books, and reloads
+  const handleZoomChange = useCallback((nextZoom: number) => {
+    const clamped = Math.max(1, Math.min(3.5, Number(nextZoom.toFixed(2))));
+    setZoom(clamped);
+    saveReadingZoom(clamped);
+  }, []);
+
   // Load IndexedDB local bookshelf on mount
   const refreshLibrary = useCallback(async () => {
     const entries = await listLibraryEntries();
@@ -110,9 +121,18 @@ export function App() {
   // Refresh Google Drive library & cloud sync payload
   const refreshDrive = useCallback(async () => {
     if (!getActiveAccessToken()) {
-      setDriveConnected(false);
-      setDriveBooks([]);
-      return;
+      if (isDriveAutoConnectEnabled()) {
+        const refreshed = await trySilentDriveReconnect();
+        if (!refreshed) {
+          setDriveConnected(false);
+          setDriveBooks([]);
+          return;
+        }
+      } else {
+        setDriveConnected(false);
+        setDriveBooks([]);
+        return;
+      }
     }
     try {
       const [booksList, syncData] = await Promise.all([listDriveBooks(), loadCloudSyncState()]);
@@ -127,12 +147,48 @@ export function App() {
     }
   }, []);
 
-  // Auto-load Drive shelf if a valid session token was restored
+  // Persistent Google Drive auto-reconnect on mount when previously connected
   useEffect(() => {
+    if (!driveConfigured) return;
+
     if (driveConnected) {
       refreshDrive();
+      return;
     }
-  }, [driveConnected, refreshDrive]);
+
+    if (isDriveAutoConnectEnabled()) {
+      let cancelled = false;
+      trySilentDriveReconnect().then((token) => {
+        if (!cancelled && token) {
+          setDriveConnected(true);
+        }
+      });
+      return () => {
+        cancelled = true;
+      };
+    }
+  }, [driveConfigured, driveConnected, refreshDrive]);
+
+  // Silently refresh expired token whenever the user returns to the app tab/PWA
+  useEffect(() => {
+    if (!driveConfigured) return;
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState !== 'visible') return;
+      if (!isDriveAutoConnectEnabled()) return;
+      if (getActiveAccessToken()) return;
+
+      trySilentDriveReconnect().then((token) => {
+        if (token) {
+          setDriveConnected(true);
+          refreshDrive();
+        }
+      });
+    };
+
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => document.removeEventListener('visibilitychange', onVisibilityChange);
+  }, [driveConfigured, refreshDrive]);
 
   // Clean up previous book resources on unmount or replacement
   useEffect(() => {
@@ -141,8 +197,15 @@ export function App() {
     };
   }, [book]);
 
+  // Keep Zen fullscreen synced when user exits native browser fullscreen via Esc
   useEffect(() => {
-    const onFsChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    const onFsChange = () => {
+      if (!document.fullscreenElement) {
+        setIsFullscreen(false);
+      } else {
+        setIsFullscreen(true);
+      }
+    };
     document.addEventListener('fullscreenchange', onFsChange);
     return () => document.removeEventListener('fullscreenchange', onFsChange);
   }, []);
@@ -156,7 +219,7 @@ export function App() {
       nextNotes: PageNote[],
       nextStrokes: PageStroke[]
     ) => {
-      if (!getActiveAccessToken()) {
+      if (!getActiveAccessToken() && !isDriveAutoConnectEnabled()) {
         setDriveSyncStatus('off');
         return;
       }
@@ -229,7 +292,6 @@ export function App() {
       saveStrokes(nextBook.id, finalStrokes);
 
       setAnnotationTool('none');
-      setZoom(1);
       setFlipDirection(null);
       setPrevSpread(null);
       setSidebarOpen(false);
@@ -557,12 +619,21 @@ export function App() {
     exportBookNotesMarkdown(book.title, book.pageCount, bookmarks, notes, strokes);
   }, [book, bookmarks, notes, strokes]);
 
+  // Works on both desktop (Native Fullscreen API) and mobile/iOS Safari (Zen Fullscreen)
   const handleToggleFullscreen = useCallback(() => {
-    if (!document.fullscreenElement) {
-      document.documentElement.requestFullscreen().catch(() => {});
-    } else {
-      document.exitFullscreen().catch(() => {});
-    }
+    setIsFullscreen((prev) => {
+      const next = !prev;
+      if (next) {
+        if (document.documentElement.requestFullscreen && !document.fullscreenElement) {
+          document.documentElement.requestFullscreen().catch(() => {});
+        }
+      } else {
+        if (document.fullscreenElement && document.exitFullscreen) {
+          document.exitFullscreen().catch(() => {});
+        }
+      }
+      return next;
+    });
   }, []);
 
   // Global keyboard shortcuts when a book is open
@@ -586,23 +657,38 @@ export function App() {
         jumpToPage(book.pageCount);
       } else if (e.key === '=' || e.key === '+') {
         e.preventDefault();
-        setZoom((z) => Math.min(3.5, Number((z + 0.25).toFixed(2))));
+        handleZoomChange(zoom + 0.25);
       } else if (e.key === '-') {
         e.preventDefault();
-        setZoom((z) => Math.max(1, Number((z - 0.25).toFixed(2))));
+        handleZoomChange(zoom - 0.25);
       } else if (e.key === '0') {
         e.preventDefault();
-        setZoom(1);
+        handleZoomChange(1);
+      } else if (e.key === 'f' || e.key === 'F') {
+        e.preventDefault();
+        handleToggleFullscreen();
       } else if (e.key === 'Escape') {
         setAnnotationTool('none');
         setSidebarOpen(false);
         setThumbnailsOpen(false);
+        if (isFullscreen) {
+          setIsFullscreen(false);
+        }
       }
     };
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [book, handleNext, handlePrev, jumpToPage]);
+  }, [
+    book,
+    zoom,
+    isFullscreen,
+    handleNext,
+    handlePrev,
+    jumpToPage,
+    handleZoomChange,
+    handleToggleFullscreen,
+  ]);
 
   const handleReaderDrop = (e: React.DragEvent) => {
     e.preventDefault();
@@ -671,7 +757,7 @@ export function App() {
         onAnnotationToolChange={setAnnotationTool}
         onActiveColorChange={setActiveColor}
         onUndoStroke={handleUndoStroke}
-        onZoomChange={setZoom}
+        onZoomChange={handleZoomChange}
         onToggleSound={() => setSoundEnabled((s) => !s)}
         onToggleFullscreen={handleToggleFullscreen}
         onToggleBookmark={handleToggleBookmark}
@@ -681,6 +767,10 @@ export function App() {
         }}
         onOpenThumbnails={() => setThumbnailsOpen(true)}
         onCloseBook={() => {
+          if (document.fullscreenElement && document.exitFullscreen) {
+            document.exitFullscreen().catch(() => {});
+          }
+          setIsFullscreen(false);
           book.destroy();
           setBook(null);
           refreshLibrary();
@@ -688,13 +778,18 @@ export function App() {
         }}
       />
 
-      <main className="relative z-10 flex-1 pt-16 pb-20">
+      <main
+        className={`relative z-10 flex-1 ${
+          isFullscreen ? 'p-0' : 'pt-14 pb-18 sm:pt-16 sm:pb-20'
+        }`}
+      >
         <BookStage
           book={book}
           currentPage={currentPage}
           viewMode={viewMode}
           readingTheme={readingTheme}
           zoom={zoom}
+          isFullscreen={isFullscreen}
           annotationTool={annotationTool}
           activeColor={activeColor}
           notes={notes}
@@ -708,7 +803,7 @@ export function App() {
             setFlipDirection(null);
             setPrevSpread(null);
           }}
-          onZoomChange={setZoom}
+          onZoomChange={handleZoomChange}
           onAddNote={handleAddNote}
           onUpdateNote={handleUpdateNote}
           onDeleteNote={handleDeleteNote}

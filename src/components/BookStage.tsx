@@ -17,6 +17,7 @@ interface BookStageProps {
   viewMode: ViewMode;
   readingTheme: ReadingTheme;
   zoom: number;
+  isFullscreen: boolean;
   annotationTool: AnnotationTool;
   activeColor: HighlightColor;
   notes: PageNote[];
@@ -201,6 +202,7 @@ export const BookStage: React.FC<BookStageProps> = ({
   viewMode,
   readingTheme,
   zoom,
+  isFullscreen,
   annotationTool,
   activeColor,
   notes,
@@ -224,6 +226,9 @@ export const BookStage: React.FC<BookStageProps> = ({
   const [curl, setCurl] = useState<CornerCurlState | null>(null);
   const [debouncedZoom, setDebouncedZoom] = useState(zoom);
 
+  const panRef = useRef(pan);
+  panRef.current = pan;
+
   const panDragRef = useRef<{
     pointerId: number;
     startX: number;
@@ -231,9 +236,31 @@ export const BookStage: React.FC<BookStageProps> = ({
     origX: number;
     origY: number;
   } | null>(null);
-  const touchStartX = useRef<number | null>(null);
 
-  // Debounce high-res re-rendering slightly while zooming so zoom stays fluid
+  // Multi-touch state for mobile pinch-to-zoom, 1-finger pan, swipe, and double-tap
+  const touchStateRef = useRef<{
+    mode: 'none' | 'pinch' | 'pan' | 'swipe';
+    startDist: number;
+    startZoom: number;
+    startX: number;
+    startY: number;
+    origPanX: number;
+    origPanY: number;
+    moved: boolean;
+  }>({
+    mode: 'none',
+    startDist: 0,
+    startZoom: 1,
+    startX: 0,
+    startY: 0,
+    origPanX: 0,
+    origPanY: 0,
+    moved: false,
+  });
+
+  const lastTapRef = useRef<{ time: number; x: number; y: number } | null>(null);
+
+  // Debounce high-res re-rendering slightly while zooming so pinch/wheel zoom stays fluid
   useEffect(() => {
     const t = window.setTimeout(() => setDebouncedZoom(zoom), 120);
     return () => window.clearTimeout(t);
@@ -254,10 +281,14 @@ export const BookStage: React.FC<BookStageProps> = ({
 
   const spread = getSpreadPages(currentPage, book.pageCount, viewMode);
 
-  const padX = viewMode === 'spread' ? 96 : 32;
-  const padY = 24;
-  const availW = Math.max(240, stageSize.width - padX);
-  const availH = Math.max(280, stageSize.height - padY);
+  // Maximize page dimensions in single-page view and fullscreen mode for large, crisp text
+  const padX =
+    viewMode === 'single' ? (isFullscreen ? 0 : 8) : isFullscreen ? 8 : 96;
+  const padY =
+    viewMode === 'single' ? (isFullscreen ? 0 : 8) : isFullscreen ? 8 : 24;
+
+  const availW = Math.max(200, stageSize.width - padX);
+  const availH = Math.max(240, stageSize.height - padY);
   const aspect = Math.max(0.45, Math.min(1.6, book.aspectRatio || 0.72));
 
   let pageW: number;
@@ -290,8 +321,8 @@ export const BookStage: React.FC<BookStageProps> = ({
       if (currentZoom <= 1) return { x: 0, y: 0 };
       const scaledW = totalBookW * currentZoom;
       const scaledH = pageH * currentZoom;
-      const maxPanX = Math.max(0, (scaledW - stageSize.width) / 2 + 100);
-      const maxPanY = Math.max(0, (scaledH - stageSize.height) / 2 + 100);
+      const maxPanX = Math.max(0, (scaledW - stageSize.width) / 2 + 80);
+      const maxPanY = Math.max(0, (scaledH - stageSize.height) / 2 + 80);
       return {
         x: Math.max(-maxPanX, Math.min(maxPanX, x)),
         y: Math.max(-maxPanY, Math.min(maxPanY, y)),
@@ -300,7 +331,7 @@ export const BookStage: React.FC<BookStageProps> = ({
     [totalBookW, pageH, stageSize.width, stageSize.height]
   );
 
-  // Re-clamp pan whenever zoom or viewport changes, and reset when returning to 1x or flipping pages
+  // Re-clamp pan whenever zoom or viewport changes
   useEffect(() => {
     if (zoom <= 1) {
       setPan({ x: 0, y: 0 });
@@ -309,8 +340,16 @@ export const BookStage: React.FC<BookStageProps> = ({
     }
   }, [zoom, clampPan]);
 
+  // Keep persistent zoom across pages, and snap vertical pan to the TOP of each newly turned page
   useEffect(() => {
-    setPan({ x: 0, y: 0 });
+    if (zoom <= 1) {
+      setPan({ x: 0, y: 0 });
+    } else {
+      const topY = Math.max(0, (pageH * zoom - stageSize.height) / 2);
+      setPan(clampPan(0, topY, zoom));
+    }
+    // Only re-align when the page actually changes
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentPage]);
 
   // High-resolution render width scales with zoom for razor-sharp readability
@@ -388,9 +427,166 @@ export const BookStage: React.FC<BookStageProps> = ({
     return () => el.removeEventListener('wheel', handleWheel);
   }, [zoom, clampPan, onZoomChange]);
 
+  // Native non-passive multi-touch handler for mobile pinch-to-zoom, 1-finger pan, swipe, and double-tap
+  useEffect(() => {
+    const el = stageRef.current;
+    if (!el) return;
+
+    const getTouchDist = (t1: Touch, t2: Touch) =>
+      Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY);
+
+    const onTouchStart = (e: TouchEvent) => {
+      if (annotationTool !== 'none') return;
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('button, textarea, input')) return;
+
+      if (e.touches.length === 2) {
+        e.preventDefault();
+        const dist = getTouchDist(e.touches[0], e.touches[1]);
+        touchStateRef.current = {
+          mode: 'pinch',
+          startDist: Math.max(10, dist),
+          startZoom: zoom,
+          startX: 0,
+          startY: 0,
+          origPanX: panRef.current.x,
+          origPanY: panRef.current.y,
+          moved: true,
+        };
+        setIsPanning(true);
+        lastTapRef.current = null;
+        return;
+      }
+
+      if (e.touches.length === 1) {
+        const t = e.touches[0];
+        if (zoom > 1) {
+          touchStateRef.current = {
+            mode: 'pan',
+            startDist: 0,
+            startZoom: zoom,
+            startX: t.clientX,
+            startY: t.clientY,
+            origPanX: panRef.current.x,
+            origPanY: panRef.current.y,
+            moved: false,
+          };
+          setIsPanning(true);
+        } else {
+          touchStateRef.current = {
+            mode: 'swipe',
+            startDist: 0,
+            startZoom: zoom,
+            startX: t.clientX,
+            startY: t.clientY,
+            origPanX: 0,
+            origPanY: 0,
+            moved: false,
+          };
+        }
+      }
+    };
+
+    const onTouchMove = (e: TouchEvent) => {
+      const ts = touchStateRef.current;
+      if (ts.mode === 'none') return;
+
+      if (ts.mode === 'pinch' && e.touches.length === 2) {
+        e.preventDefault();
+        const dist = getTouchDist(e.touches[0], e.touches[1]);
+        const scaleFactor = dist / ts.startDist;
+        const nextZoom = Math.max(1, Math.min(3.5, Number((ts.startZoom * scaleFactor).toFixed(2))));
+        onZoomChange(nextZoom);
+        return;
+      }
+
+      if (ts.mode === 'pan' && e.touches.length === 1) {
+        e.preventDefault();
+        const t = e.touches[0];
+        const dx = t.clientX - ts.startX;
+        const dy = t.clientY - ts.startY;
+        if (Math.abs(dx) > 4 || Math.abs(dy) > 4) {
+          ts.moved = true;
+        }
+        setPan(clampPan(ts.origPanX + dx, ts.origPanY + dy, zoom));
+        return;
+      }
+
+      if (ts.mode === 'swipe' && e.touches.length === 1) {
+        const t = e.touches[0];
+        const dx = t.clientX - ts.startX;
+        const dy = t.clientY - ts.startY;
+        if (Math.abs(dx) > 10 || Math.abs(dy) > 10) {
+          ts.moved = true;
+        }
+      }
+    };
+
+    const onTouchEnd = (e: TouchEvent) => {
+      const ts = touchStateRef.current;
+
+      // If 1 finger remains after a pinch, transition cleanly out of pinch
+      if (ts.mode === 'pinch') {
+        if (e.touches.length < 2) {
+          ts.mode = 'none';
+          setIsPanning(false);
+        }
+        return;
+      }
+
+      if (e.touches.length > 0) return;
+
+      const changed = e.changedTouches[0];
+      setIsPanning(false);
+
+      if (ts.mode === 'swipe' && changed) {
+        const dx = changed.clientX - ts.startX;
+        const dy = changed.clientY - ts.startY;
+        if (Math.abs(dx) > 45 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+          if (dx < 0 && canGoNext) onNext();
+          if (dx > 0 && canGoPrev) onPrev();
+          ts.mode = 'none';
+          lastTapRef.current = null;
+          return;
+        }
+      }
+
+      // Double-tap gesture to toggle 2.0x / 1.0x zoom cleanly on mobile
+      if (!ts.moved && changed && (ts.mode === 'pan' || ts.mode === 'swipe')) {
+        const now = Date.now();
+        const prevTap = lastTapRef.current;
+        if (
+          prevTap &&
+          now - prevTap.time < 280 &&
+          Math.hypot(changed.clientX - prevTap.x, changed.clientY - prevTap.y) < 36
+        ) {
+          lastTapRef.current = null;
+          onZoomChange(zoom > 1 ? 1 : 2);
+        } else {
+          lastTapRef.current = { time: now, x: changed.clientX, y: changed.clientY };
+        }
+      }
+
+      ts.mode = 'none';
+    };
+
+    el.addEventListener('touchstart', onTouchStart, { passive: false });
+    el.addEventListener('touchmove', onTouchMove, { passive: false });
+    el.addEventListener('touchend', onTouchEnd, { passive: false });
+    el.addEventListener('touchcancel', onTouchEnd, { passive: false });
+
+    return () => {
+      el.removeEventListener('touchstart', onTouchStart);
+      el.removeEventListener('touchmove', onTouchMove);
+      el.removeEventListener('touchend', onTouchEnd);
+      el.removeEventListener('touchcancel', onTouchEnd);
+    };
+  }, [zoom, annotationTool, canGoNext, canGoPrev, clampPan, onNext, onPrev, onZoomChange]);
+
   const handleStagePointerDown = (e: React.PointerEvent) => {
+    // Touch is handled by the dedicated multi-touch handler above
+    if (e.pointerType === 'touch') return;
     if (zoom <= 1 || annotationTool !== 'none') return;
-    // Don't hijack clicks on buttons or note inputs
     if ((e.target as HTMLElement).closest('button, textarea, input')) return;
 
     e.preventDefault();
@@ -406,6 +602,8 @@ export const BookStage: React.FC<BookStageProps> = ({
   };
 
   const handleStagePointerMove = (e: React.PointerEvent) => {
+    if (e.pointerType === 'touch') return;
+
     if (panDragRef.current) {
       const nextX = panDragRef.current.origX + (e.clientX - panDragRef.current.startX);
       const nextY = panDragRef.current.origY + (e.clientY - panDragRef.current.startY);
@@ -440,6 +638,8 @@ export const BookStage: React.FC<BookStageProps> = ({
   };
 
   const handleStagePointerUp = (e: React.PointerEvent) => {
+    if (e.pointerType === 'touch') return;
+
     if (panDragRef.current) {
       try {
         e.currentTarget.releasePointerCapture(panDragRef.current.pointerId);
@@ -459,27 +659,12 @@ export const BookStage: React.FC<BookStageProps> = ({
   };
 
   const startPageCurl = (direction: 'next' | 'prev', e: React.PointerEvent) => {
+    if (e.pointerType === 'touch') return;
     if (zoom > 1 || annotationTool !== 'none') return;
     if (direction === 'next' && !canGoNext) return;
     if (direction === 'prev' && !canGoPrev) return;
     e.stopPropagation();
     setCurl({ direction, progress: 0, startX: e.clientX, moved: false });
-  };
-
-  const handleTouchStart = (e: React.TouchEvent) => {
-    if (zoom > 1 || annotationTool !== 'none') return;
-    touchStartX.current = e.touches[0]?.clientX ?? null;
-  };
-
-  const handleTouchEnd = (e: React.TouchEvent) => {
-    if (touchStartX.current === null || zoom > 1 || annotationTool !== 'none') return;
-    const endX = e.changedTouches[0]?.clientX ?? touchStartX.current;
-    const delta = endX - touchStartX.current;
-    touchStartX.current = null;
-    if (Math.abs(delta) > 48) {
-      if (delta < 0 && canGoNext) onNext();
-      if (delta > 0 && canGoPrev) onPrev();
-    }
   };
 
   const notesFor = (p: number | null) => (p ? notes.filter((n) => n.page === p) : []);
@@ -499,8 +684,6 @@ export const BookStage: React.FC<BookStageProps> = ({
       onPointerUp={handleStagePointerUp}
       onPointerCancel={handleStagePointerUp}
       onDoubleClick={handleDoubleClick}
-      onTouchStart={handleTouchStart}
-      onTouchEnd={handleTouchEnd}
       className={`book-perspective relative flex h-full w-full touch-none items-center justify-center overflow-hidden ${
         zoom > 1 && annotationTool === 'none'
           ? isPanning
@@ -509,34 +692,38 @@ export const BookStage: React.FC<BookStageProps> = ({
           : ''
       }`}
     >
-      {/* Subtle Pan Hint Pill when zoomed in */}
-      {zoom > 1 && annotationTool === 'none' && (
-        <div className="glass-hud pointer-events-none absolute top-3 left-1/2 z-30 flex -translate-x-1/2 items-center gap-2 rounded-full border border-sky-400/30 px-3 py-1 text-xs text-sky-200">
+      {/* Subtle Pan Hint Pill when zoomed in (hidden in fullscreen for maximum reading space) */}
+      {!isFullscreen && zoom > 1 && annotationTool === 'none' && (
+        <div className="glass-hud pointer-events-none absolute top-3 left-1/2 z-30 hidden -translate-x-1/2 items-center gap-2 rounded-full border border-sky-400/30 px-3 py-1 text-xs text-sky-200 sm:flex">
           <Move className="h-3.5 w-3.5 text-sky-300" />
           <span>Drag or scroll to move around · Double-click to reset</span>
         </div>
       )}
 
-      {/* Side Quick-Flip Buttons (Desktop) */}
-      <button
-        type="button"
-        aria-label="Previous page"
-        disabled={!canGoPrev}
-        onClick={onPrev}
-        className="glass-hud absolute left-4 z-20 hidden h-12 w-12 cursor-pointer items-center justify-center rounded-full text-slate-200 transition-colors duration-150 hover:border-sky-400/50 hover:text-sky-300 disabled:pointer-events-none disabled:opacity-20 md:flex"
-      >
-        <ChevronLeft className="h-5 w-5" />
-      </button>
+      {/* Side Quick-Flip Buttons (Desktop only; hidden in fullscreen for distraction-free reading) */}
+      {!isFullscreen && (
+        <>
+          <button
+            type="button"
+            aria-label="Previous page"
+            disabled={!canGoPrev}
+            onClick={onPrev}
+            className="glass-hud absolute left-4 z-20 hidden h-12 w-12 cursor-pointer items-center justify-center rounded-full text-slate-200 transition-colors duration-150 hover:border-sky-400/50 hover:text-sky-300 disabled:pointer-events-none disabled:opacity-20 md:flex"
+          >
+            <ChevronLeft className="h-5 w-5" />
+          </button>
 
-      <button
-        type="button"
-        aria-label="Next page"
-        disabled={!canGoNext}
-        onClick={onNext}
-        className="glass-hud absolute right-4 z-20 hidden h-12 w-12 cursor-pointer items-center justify-center rounded-full text-slate-200 transition-colors duration-150 hover:border-sky-400/50 hover:text-sky-300 disabled:pointer-events-none disabled:opacity-20 md:flex"
-      >
-        <ChevronRight className="h-5 w-5" />
-      </button>
+          <button
+            type="button"
+            aria-label="Next page"
+            disabled={!canGoNext}
+            onClick={onNext}
+            className="glass-hud absolute right-4 z-20 hidden h-12 w-12 cursor-pointer items-center justify-center rounded-full text-slate-200 transition-colors duration-150 hover:border-sky-400/50 hover:text-sky-300 disabled:pointer-events-none disabled:opacity-20 md:flex"
+          >
+            <ChevronRight className="h-5 w-5" />
+          </button>
+        </>
+      )}
 
       {/* Scaled & Panned 3D Book Container */}
       <div
@@ -755,10 +942,12 @@ export const BookStage: React.FC<BookStageProps> = ({
             )}
           </div>
         ) : (
-          /* Single-page mode */
+          /* Single-page mode: edge-to-edge maximum readability */
           <div
             style={{ width: pageW, height: pageH }}
-            className="book-shell page-stack-right relative overflow-hidden rounded-md bg-[#0a0f1c]"
+            className={`book-shell relative overflow-hidden bg-[#0a0f1c] ${
+              isFullscreen ? 'rounded-none' : 'page-stack-right rounded-md'
+            }`}
           >
             <PageSurface
               book={book}
@@ -799,7 +988,9 @@ export const BookStage: React.FC<BookStageProps> = ({
               <div
                 key={`single-${flipKey}`}
                 onAnimationEnd={onFlipComplete}
-                className={`pointer-events-none absolute inset-0 z-20 overflow-hidden rounded-md border border-sky-400/25 bg-[#0a0f1c] ${
+                className={`pointer-events-none absolute inset-0 z-20 overflow-hidden border border-sky-400/25 bg-[#0a0f1c] ${
+                  isFullscreen ? 'rounded-none' : 'rounded-md'
+                } ${
                   flipDirection === 'next' ? 'animate-flip-single-next' : 'animate-flip-single-prev'
                 }`}
               >

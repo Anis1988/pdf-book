@@ -69,6 +69,8 @@ const COLOR_DOTS: Array<{ id: HighlightColor; bg: string; label: string }> = [
   { id: 'rose', bg: 'bg-rose-400', label: 'Rose' },
 ];
 
+const THEME_CYCLE: ReadingTheme[] = ['original', 'night', 'amber'];
+
 export const ControlHud: React.FC<ControlHudProps> = ({
   book,
   currentPage,
@@ -132,17 +134,38 @@ export const ControlHud: React.FC<ControlHudProps> = ({
     setIsEditingPage(false);
   };
 
+  const cycleTheme = () => {
+    const idx = THEME_CYCLE.indexOf(readingTheme);
+    const next = THEME_CYCLE[(idx + 1) % THEME_CYCLE.length];
+    onThemeChange(next);
+  };
+
+  // True maximum fullscreen: hide all toolbars & buttons except a tiny subtle corner exit icon
+  if (isFullscreen) {
+    return (
+      <button
+        type="button"
+        onClick={onToggleFullscreen}
+        aria-label="Exit fullscreen"
+        title="Exit fullscreen (Esc)"
+        className="glass-hud fixed top-[max(0.65rem,env(safe-area-inset-top))] right-3 z-40 flex h-9 w-9 cursor-pointer items-center justify-center rounded-full text-slate-300 opacity-35 transition-opacity duration-200 hover:text-sky-300 hover:opacity-100 focus:opacity-100"
+      >
+        <Minimize2 className="h-4 w-4" />
+      </button>
+    );
+  }
+
   return (
     <>
       {/* Top Floating Bar */}
-      <header className="pointer-events-none fixed top-0 left-0 right-0 z-30 flex flex-col gap-2 px-4 py-3 sm:px-6">
-        <div className="flex items-center justify-between gap-3">
-          <div className="glass-hud pointer-events-auto flex min-w-0 items-center gap-2 rounded-xl px-2.5 py-1.5">
+      <header className="pointer-events-none fixed top-0 left-0 right-0 z-30 flex flex-col gap-2 px-2.5 pt-[max(0.6rem,env(safe-area-inset-top))] pb-2 sm:px-6 sm:py-3">
+        <div className="flex items-center justify-between gap-2 sm:gap-3">
+          <div className="glass-hud pointer-events-auto flex min-w-0 items-center gap-1.5 rounded-xl px-2 py-1.5 sm:gap-2 sm:px-2.5">
             <button
               type="button"
               onClick={onCloseBook}
-              title="Back to local shelf"
-              className="flex cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-sm font-medium text-slate-200 transition-colors duration-150 hover:bg-white/5 hover:text-sky-300"
+              title="Back to library"
+              className="flex cursor-pointer items-center gap-2 rounded-lg px-1.5 py-1 text-sm font-medium text-slate-200 transition-colors duration-150 hover:bg-white/5 hover:text-sky-300 sm:px-2 sm:py-1.5"
             >
               <BookOpen className="h-4 w-4 shrink-0 text-sky-400" />
               <span className="font-display hidden font-bold tracking-tight sm:inline">
@@ -152,7 +175,10 @@ export const ControlHud: React.FC<ControlHudProps> = ({
 
             <div className="h-4 w-px bg-slate-700/80" />
 
-            <h1 className="truncate px-1 text-sm font-medium text-slate-200" title={book.title}>
+            <h1
+              className="truncate px-0.5 text-xs font-medium text-slate-200 sm:px-1 sm:text-sm"
+              title={book.title}
+            >
               {book.title}
             </h1>
 
@@ -163,7 +189,7 @@ export const ControlHud: React.FC<ControlHudProps> = ({
                     ? 'Syncing reading progress & notes to Google Drive...'
                     : 'Synced with Google Drive across devices'
                 }
-                className={`ml-1 flex shrink-0 items-center ${
+                className={`ml-0.5 flex shrink-0 items-center ${
                   driveSyncStatus === 'syncing'
                     ? 'animate-pulse text-sky-400'
                     : 'text-emerald-400'
@@ -174,7 +200,7 @@ export const ControlHud: React.FC<ControlHudProps> = ({
             )}
           </div>
 
-          <div className="glass-hud pointer-events-auto flex items-center gap-1 rounded-xl px-2 py-1.5">
+          <div className="glass-hud pointer-events-auto flex shrink-0 items-center gap-0.5 rounded-xl px-1.5 py-1.5 sm:gap-1 sm:px-2">
             <button
               type="button"
               onClick={() => onOpenSidebar('outline')}
@@ -199,7 +225,7 @@ export const ControlHud: React.FC<ControlHudProps> = ({
               type="button"
               onClick={onOpenThumbnails}
               title="All pages grid"
-              className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-slate-300 transition-colors duration-150 hover:bg-white/8 hover:text-sky-300"
+              className="hidden h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-slate-300 transition-colors duration-150 hover:bg-white/8 hover:text-sky-300 sm:flex"
             >
               <Grid2x2 className="h-4 w-4" />
             </button>
@@ -215,7 +241,7 @@ export const ControlHud: React.FC<ControlHudProps> = ({
               <Bookmark className="h-4 w-4" fill={isBookmarked ? 'currentColor' : 'none'} />
             </button>
 
-            <div className="mx-1 h-4 w-px bg-slate-700/80" />
+            <div className="mx-0.5 hidden h-4 w-px bg-slate-700/80 sm:block" />
 
             {/* Annotation Mode Toggles */}
             <button
@@ -224,7 +250,7 @@ export const ControlHud: React.FC<ControlHudProps> = ({
                 onAnnotationToolChange(annotationTool === 'note' ? 'none' : 'note')
               }
               title="Pin sticky note on page"
-              className={`flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg transition-colors duration-150 ${
+              className={`hidden h-8 w-8 cursor-pointer items-center justify-center rounded-lg transition-colors duration-150 sm:flex ${
                 annotationTool === 'note'
                   ? 'bg-sky-400/25 text-sky-300'
                   : 'text-slate-300 hover:bg-white/8 hover:text-sky-300'
@@ -239,7 +265,7 @@ export const ControlHud: React.FC<ControlHudProps> = ({
                 onAnnotationToolChange(annotationTool === 'highlight' ? 'none' : 'highlight')
               }
               title="Highlight on page"
-              className={`flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg transition-colors duration-150 ${
+              className={`hidden h-8 w-8 cursor-pointer items-center justify-center rounded-lg transition-colors duration-150 sm:flex ${
                 annotationTool === 'highlight'
                   ? 'bg-sky-400/25 text-sky-300'
                   : 'text-slate-300 hover:bg-white/8 hover:text-sky-300'
@@ -248,9 +274,25 @@ export const ControlHud: React.FC<ControlHudProps> = ({
               <Highlighter className="h-4 w-4" />
             </button>
 
-            <div className="mx-1 hidden h-4 w-px bg-slate-700/80 md:block" />
+            <div className="mx-0.5 h-4 w-px bg-slate-700/80 sm:mx-1" />
 
-            {/* Smart Night-Paper Theme Segmented Control */}
+            {/* Mobile 1-Tap Theme Cycle Button */}
+            <button
+              type="button"
+              onClick={cycleTheme}
+              title="Switch reading theme (Original / Night / Amber)"
+              className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-slate-300 transition-colors duration-150 hover:bg-white/8 hover:text-sky-300 md:hidden"
+            >
+              {readingTheme === 'night' ? (
+                <Moon className="h-4 w-4 text-sky-300" />
+              ) : readingTheme === 'amber' ? (
+                <Sunset className="h-4 w-4 text-amber-300" />
+              ) : (
+                <Sun className="h-4 w-4" />
+              )}
+            </button>
+
+            {/* Desktop Smart Night-Paper Theme Segmented Control */}
             <div
               role="group"
               aria-label="Reading theme"
@@ -330,25 +372,26 @@ export const ControlHud: React.FC<ControlHudProps> = ({
               type="button"
               onClick={onToggleSound}
               title={soundEnabled ? 'Mute page-flip audio' : 'Enable page-flip audio'}
-              className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-slate-300 transition-colors duration-150 hover:bg-white/8 hover:text-sky-300"
+              className="hidden h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-slate-300 transition-colors duration-150 hover:bg-white/8 hover:text-sky-300 sm:flex"
             >
               {soundEnabled ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4" />}
             </button>
 
+            {/* Fullscreen Reading Toggle — available on BOTH mobile and desktop */}
             <button
               type="button"
               onClick={onToggleFullscreen}
-              title={isFullscreen ? 'Exit fullscreen' : 'Fullscreen reading'}
-              className="hidden h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-slate-300 transition-colors duration-150 hover:bg-white/8 hover:text-sky-300 sm:flex"
+              title="Fullscreen reading (hides all controls)"
+              className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-slate-300 transition-colors duration-150 hover:bg-white/8 hover:text-sky-300"
             >
-              {isFullscreen ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
+              <Maximize2 className="h-4 w-4" />
             </button>
 
             <button
               type="button"
               onClick={onCloseBook}
               title="Open shelf / new file"
-              className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-slate-300 transition-colors duration-150 hover:bg-white/8 hover:text-sky-300"
+              className="hidden h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-slate-300 transition-colors duration-150 hover:bg-white/8 hover:text-sky-300 sm:flex"
             >
               <FolderOpen className="h-4 w-4" />
             </button>
@@ -414,9 +457,9 @@ export const ControlHud: React.FC<ControlHudProps> = ({
       </header>
 
       {/* Bottom Floating Quantum Scrubber Dock */}
-      <footer className="pointer-events-none fixed bottom-0 left-0 right-0 z-30 flex justify-center px-4 pb-4">
-        <div className="glass-hud pointer-events-auto flex w-full max-w-3xl items-center gap-3 rounded-2xl px-4 py-2.5">
-          <div className="flex items-center gap-1">
+      <footer className="pointer-events-none fixed bottom-0 left-0 right-0 z-30 flex justify-center px-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-4 sm:pb-4">
+        <div className="glass-hud pointer-events-auto flex w-full max-w-3xl items-center gap-2 rounded-2xl px-3 py-2 sm:gap-3 sm:px-4 sm:py-2.5">
+          <div className="flex items-center gap-0.5 sm:gap-1">
             <button
               type="button"
               onClick={onPrev}
@@ -437,7 +480,7 @@ export const ControlHud: React.FC<ControlHudProps> = ({
             </button>
           </div>
 
-          <div className="flex shrink-0 items-center gap-1.5 text-sm">
+          <div className="flex shrink-0 items-center gap-1 text-xs sm:gap-1.5 sm:text-sm">
             {isEditingPage ? (
               <form
                 onSubmit={(e) => {
@@ -453,7 +496,7 @@ export const ControlHud: React.FC<ControlHudProps> = ({
                   value={pageInput}
                   onChange={(e) => setPageInput(e.target.value)}
                   onBlur={commitPageInput}
-                  className="tabular-nums w-16 rounded-md border border-sky-400/60 bg-slate-900 px-2 py-0.5 text-center text-sm text-white focus:outline-none"
+                  className="tabular-nums w-14 rounded-md border border-sky-400/60 bg-slate-900 px-1.5 py-0.5 text-center text-xs text-white focus:outline-none sm:w-16 sm:px-2 sm:text-sm"
                 />
               </form>
             ) : (
@@ -461,7 +504,7 @@ export const ControlHud: React.FC<ControlHudProps> = ({
                 type="button"
                 onClick={() => setIsEditingPage(true)}
                 title="Click to jump to any page"
-                className="tabular-nums cursor-pointer rounded-md px-2 py-0.5 font-medium text-sky-300 transition-colors duration-150 hover:bg-sky-400/15"
+                className="tabular-nums cursor-pointer rounded-md px-1.5 py-0.5 font-medium text-sky-300 transition-colors duration-150 hover:bg-sky-400/15 sm:px-2"
               >
                 {scrubValue.toLocaleString()}
               </button>
@@ -514,6 +557,19 @@ export const ControlHud: React.FC<ControlHudProps> = ({
             </div>
           </div>
 
+          {/* Mobile Quick Zoom Reset Badge (visible when zoomed on phones) */}
+          {zoom > 1 && (
+            <button
+              type="button"
+              onClick={() => onZoomChange(1)}
+              title="Reset zoom to 100%"
+              className="tabular-nums flex shrink-0 cursor-pointer items-center rounded-md border border-sky-400/35 bg-sky-400/15 px-2 py-1 text-xs font-medium text-sky-300 sm:hidden"
+            >
+              {Math.round(zoom * 100)}%
+            </button>
+          )}
+
+          {/* Desktop Zoom Controls */}
           <div className="hidden items-center gap-1 border-l border-slate-700/70 pl-3 sm:flex">
             <button
               type="button"
