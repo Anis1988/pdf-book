@@ -56,6 +56,25 @@ export interface LibraryEntry {
   files?: File[];
 }
 
+export interface DriveBookFile {
+  id: string;
+  name: string;
+  mimeType: string;
+  size: number;
+  modifiedTime: string;
+  thumbnailLink?: string;
+}
+
+export interface CloudSyncBookState {
+  page: number;
+  bookmarks: BookmarkItem[];
+  notes: PageNote[];
+  strokes: PageStroke[];
+  updatedAt: number;
+}
+
+export type CloudSyncPayload = Record<string, CloudSyncBookState>;
+
 export interface BookDocument {
   id: string;
   title: string;

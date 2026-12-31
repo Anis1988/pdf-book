@@ -1,10 +1,23 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { BookStage, getSpreadPages } from './components/BookStage';
 import { ControlHud } from './components/ControlHud';
 import { DropPortal } from './components/DropPortal';
 import { SidebarDrawer } from './components/SidebarDrawer';
 import { ThumbnailGridModal } from './components/ThumbnailGridModal';
 import { createDemoBook, openBookFromFiles } from './lib/documentEngine';
+import {
+  connectGoogleDrive,
+  deleteDriveFile,
+  downloadDriveBook,
+  getActiveAccessToken,
+  isGoogleDriveConfigured,
+  listDriveBooks,
+  loadCloudSyncState,
+  restoreSavedDriveSession,
+  saveCloudSyncState,
+  signOutGoogleDrive,
+  uploadBookToDrive,
+} from './lib/googleDrive';
 import {
   deleteLibraryEntry,
   listLibraryEntries,
@@ -30,6 +43,8 @@ import type {
   AnnotationTool,
   BookDocument,
   BookmarkItem,
+  CloudSyncPayload,
+  DriveBookFile,
   HighlightColor,
   LibraryEntry,
   PageNote,
@@ -51,6 +66,16 @@ export function App() {
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  // Google Drive Cloud Sync state
+  const driveConfigured = isGoogleDriveConfigured();
+  const [driveConnected, setDriveConnected] = useState(() => Boolean(restoreSavedDriveSession()));
+  const [driveBooks, setDriveBooks] = useState<DriveBookFile[]>([]);
+  const [driveBusyText, setDriveBusyText] = useState<string | null>(null);
+  const [driveProgress, setDriveProgress] = useState<number | null>(null);
+  const [driveSyncStatus, setDriveSyncStatus] = useState<'off' | 'syncing' | 'synced'>('off');
+  const cloudSyncRef = useRef<CloudSyncPayload>({});
+  const syncTimerRef = useRef<number | null>(null);
 
   const [bookmarks, setBookmarks] = useState<BookmarkItem[]>([]);
   const [notes, setNotes] = useState<PageNote[]>([]);
@@ -81,6 +106,33 @@ export function App() {
     refreshLibrary();
   }, [refreshLibrary]);
 
+  // Refresh Google Drive library & cloud sync payload
+  const refreshDrive = useCallback(async () => {
+    if (!getActiveAccessToken()) {
+      setDriveConnected(false);
+      setDriveBooks([]);
+      return;
+    }
+    try {
+      const [booksList, syncData] = await Promise.all([listDriveBooks(), loadCloudSyncState()]);
+      setDriveBooks(booksList);
+      cloudSyncRef.current = syncData;
+      setDriveConnected(true);
+    } catch (err) {
+      if (!getActiveAccessToken()) {
+        setDriveConnected(false);
+      }
+      setError(err instanceof Error ? err.message : 'Unable to sync with Google Drive.');
+    }
+  }, []);
+
+  // Auto-load Drive shelf if a valid session token was restored
+  useEffect(() => {
+    if (driveConnected) {
+      refreshDrive();
+    }
+  }, [driveConnected, refreshDrive]);
+
   // Clean up previous book resources on unmount or replacement
   useEffect(() => {
     return () => {
@@ -94,22 +146,87 @@ export function App() {
     return () => document.removeEventListener('fullscreenchange', onFsChange);
   }, []);
 
-  const persistProgress = useCallback((docId: string, page: number) => {
-    saveReadingProgress(docId, page);
-    updateLibraryProgress(docId, page).catch(() => {});
-  }, []);
+  // Debounced cross-device sync of page, bookmarks, notes, and highlights to Google Drive
+  const scheduleCloudSync = useCallback(
+    (
+      docId: string,
+      nextPage: number,
+      nextBookmarks: BookmarkItem[],
+      nextNotes: PageNote[],
+      nextStrokes: PageStroke[]
+    ) => {
+      if (!getActiveAccessToken()) {
+        setDriveSyncStatus('off');
+        return;
+      }
+
+      cloudSyncRef.current = {
+        ...cloudSyncRef.current,
+        [docId]: {
+          page: nextPage,
+          bookmarks: nextBookmarks,
+          notes: nextNotes,
+          strokes: nextStrokes,
+          updatedAt: Date.now(),
+        },
+      };
+
+      setDriveSyncStatus('syncing');
+      if (syncTimerRef.current) {
+        window.clearTimeout(syncTimerRef.current);
+      }
+      syncTimerRef.current = window.setTimeout(() => {
+        saveCloudSyncState(cloudSyncRef.current)
+          .then(() => setDriveSyncStatus('synced'))
+          .catch(() => setDriveSyncStatus('off'));
+      }, 1400);
+    },
+    []
+  );
+
+  const persistProgress = useCallback(
+    (docId: string, page: number) => {
+      saveReadingProgress(docId, page);
+      updateLibraryProgress(docId, page).catch(() => {});
+      scheduleCloudSync(docId, page, bookmarks, notes, strokes);
+    },
+    [bookmarks, notes, strokes, scheduleCloudSync]
+  );
 
   const activateBook = useCallback(
-    (nextBook: BookDocument, sourceFiles?: File[]) => {
+    (nextBook: BookDocument, sourceFiles?: File[], skipAutoUpload = false) => {
       setBook((prev) => {
         prev?.destroy();
         return nextBook;
       });
-      const savedPage = Math.min(nextBook.pageCount, loadReadingProgress(nextBook.id));
-      setCurrentPage(savedPage);
-      setBookmarks(loadBookmarks(nextBook.id));
-      setNotes(loadNotes(nextBook.id));
-      setStrokes(loadStrokes(nextBook.id));
+
+      // Merge local state with Google Drive cloud sync state if connected
+      const localPage = loadReadingProgress(nextBook.id);
+      const localBookmarks = loadBookmarks(nextBook.id);
+      const localNotes = loadNotes(nextBook.id);
+      const localStrokes = loadStrokes(nextBook.id);
+
+      const cloudState = cloudSyncRef.current[nextBook.id];
+      const finalPage = Math.min(
+        nextBook.pageCount,
+        cloudState && cloudState.page >= 1 ? cloudState.page : localPage
+      );
+      const finalBookmarks =
+        cloudState && cloudState.bookmarks.length > 0 ? cloudState.bookmarks : localBookmarks;
+      const finalNotes =
+        cloudState && cloudState.notes.length > 0 ? cloudState.notes : localNotes;
+      const finalStrokes =
+        cloudState && cloudState.strokes.length > 0 ? cloudState.strokes : localStrokes;
+
+      setCurrentPage(finalPage);
+      setBookmarks(finalBookmarks);
+      setNotes(finalNotes);
+      setStrokes(finalStrokes);
+      saveReadingProgress(nextBook.id, finalPage);
+      saveBookmarks(nextBook.id, finalBookmarks);
+      saveNotes(nextBook.id, finalNotes);
+      saveStrokes(nextBook.id, finalStrokes);
+
       setAnnotationTool('none');
       setZoom(1);
       setFlipDirection(null);
@@ -117,8 +234,9 @@ export function App() {
       setSidebarOpen(false);
       setThumbnailsOpen(false);
       setError(null);
+      setDriveSyncStatus(getActiveAccessToken() ? 'synced' : 'off');
 
-      // Save to IndexedDB local bookshelf asynchronously with cover thumbnail
+      // Save to local IndexedDB shelf asynchronously
       nextBook
         .renderPage(1, 240)
         .then((url) => urlToCoverDataUrl(url))
@@ -129,7 +247,7 @@ export function App() {
             title: nextBook.title,
             sourceType: nextBook.sourceType,
             pageCount: nextBook.pageCount,
-            lastPage: savedPage,
+            lastPage: finalPage,
             coverDataUrl,
             updatedAt: Date.now(),
             files: sourceFiles,
@@ -137,8 +255,24 @@ export function App() {
         )
         .then(() => refreshLibrary())
         .catch(() => {});
+
+      // Auto-upload single dropped PDF/CBZ/ZIP/TXT/MD to Google Drive in the background when connected
+      if (
+        !skipAutoUpload &&
+        getActiveAccessToken() &&
+        sourceFiles &&
+        sourceFiles.length === 1 &&
+        nextBook.sourceType !== 'images' &&
+        nextBook.sourceType !== 'demo'
+      ) {
+        setDriveSyncStatus('syncing');
+        uploadBookToDrive(sourceFiles[0])
+          .then(() => refreshDrive())
+          .then(() => setDriveSyncStatus('synced'))
+          .catch(() => setDriveSyncStatus('off'));
+      }
     },
-    [refreshLibrary]
+    [refreshLibrary, refreshDrive]
   );
 
   const handleFilesSelected = useCallback(
@@ -147,7 +281,7 @@ export function App() {
       setError(null);
       try {
         const opened = await openBookFromFiles(files);
-        activateBook(opened, files);
+        activateBook(opened, files, false);
       } catch (err) {
         setError(err instanceof Error ? err.message : 'Unable to open the selected file.');
       } finally {
@@ -157,12 +291,91 @@ export function App() {
     [activateBook]
   );
 
+  const handleConnectDrive = useCallback(async () => {
+    setError(null);
+    setIsLoading(true);
+    setDriveBusyText('Connecting to Google Drive...');
+    try {
+      await connectGoogleDrive(true);
+      setDriveConnected(true);
+      await refreshDrive();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to connect Google Drive.');
+    } finally {
+      setIsLoading(false);
+      setDriveBusyText(null);
+    }
+  }, [refreshDrive]);
+
+  const handleDisconnectDrive = useCallback(() => {
+    signOutGoogleDrive();
+    setDriveConnected(false);
+    setDriveBooks([]);
+    setDriveSyncStatus('off');
+    cloudSyncRef.current = {};
+  }, []);
+
+  const handleOpenDriveBook = useCallback(
+    async (driveFile: DriveBookFile) => {
+      setIsLoading(true);
+      setError(null);
+      setDriveBusyText(`Downloading ${driveFile.name}...`);
+      setDriveProgress(0);
+      try {
+        const file = await downloadDriveBook(driveFile, (pct) => setDriveProgress(pct));
+        setDriveBusyText('Opening book...');
+        const opened = await openBookFromFiles([file]);
+        activateBook(opened, [file], true);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Unable to download book from Google Drive.');
+      } finally {
+        setIsLoading(false);
+        setDriveBusyText(null);
+        setDriveProgress(null);
+      }
+    },
+    [activateBook]
+  );
+
+  const handleDeleteDriveBook = useCallback(
+    async (driveFile: DriveBookFile) => {
+      try {
+        await deleteDriveFile(driveFile.id);
+        setDriveBooks((prev) => prev.filter((b) => b.id !== driveFile.id));
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Unable to delete file from Google Drive.');
+      }
+    },
+    []
+  );
+
+  const handleUploadLocalEntryToDrive = useCallback(
+    async (entry: LibraryEntry) => {
+      if (!entry.files || entry.files.length !== 1) return;
+      setIsLoading(true);
+      setError(null);
+      setDriveBusyText(`Uploading ${entry.title} to Google Drive...`);
+      setDriveProgress(0);
+      try {
+        await uploadBookToDrive(entry.files[0], (pct) => setDriveProgress(pct));
+        await refreshDrive();
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Failed to upload book to Google Drive.');
+      } finally {
+        setIsLoading(false);
+        setDriveBusyText(null);
+        setDriveProgress(null);
+      }
+    },
+    [refreshDrive]
+  );
+
   const handleLaunchDemo = useCallback(() => {
     setIsLoading(true);
     setError(null);
     try {
       const demo = createDemoBook(1200);
-      activateBook(demo);
+      activateBook(demo, undefined, true);
     } finally {
       setIsLoading(false);
     }
@@ -256,9 +469,10 @@ export function App() {
             (a, b) => a.page - b.page
           );
       saveBookmarks(book.id, updated);
+      scheduleCloudSync(book.id, currentPage, updated, notes, strokes);
       return updated;
     });
-  }, [book, currentPage]);
+  }, [book, currentPage, notes, strokes, scheduleCloudSync]);
 
   const handleRemoveBookmark = useCallback(
     (page: number) => {
@@ -266,10 +480,11 @@ export function App() {
       setBookmarks((prev) => {
         const updated = prev.filter((b) => b.page !== page);
         saveBookmarks(book.id, updated);
+        scheduleCloudSync(book.id, currentPage, updated, notes, strokes);
         return updated;
       });
     },
-    [book]
+    [book, currentPage, notes, strokes, scheduleCloudSync]
   );
 
   // Annotation handlers
@@ -281,11 +496,12 @@ export function App() {
       setNotes((prev) => {
         const updated = [...prev, newNote];
         saveNotes(book.id, updated);
+        scheduleCloudSync(book.id, currentPage, bookmarks, updated, strokes);
         return updated;
       });
       return id;
     },
-    [book]
+    [book, currentPage, bookmarks, strokes, scheduleCloudSync]
   );
 
   const handleUpdateNote = useCallback(
@@ -294,10 +510,11 @@ export function App() {
       setNotes((prev) => {
         const updated = prev.map((n) => (n.id === id ? { ...n, text } : n));
         saveNotes(book.id, updated);
+        scheduleCloudSync(book.id, currentPage, bookmarks, updated, strokes);
         return updated;
       });
     },
-    [book]
+    [book, currentPage, bookmarks, strokes, scheduleCloudSync]
   );
 
   const handleDeleteNote = useCallback(
@@ -306,10 +523,11 @@ export function App() {
       setNotes((prev) => {
         const updated = prev.filter((n) => n.id !== id);
         saveNotes(book.id, updated);
+        scheduleCloudSync(book.id, currentPage, bookmarks, updated, strokes);
         return updated;
       });
     },
-    [book]
+    [book, currentPage, bookmarks, strokes, scheduleCloudSync]
   );
 
   const handleAddStroke = useCallback(
@@ -318,10 +536,11 @@ export function App() {
       setStrokes((prev) => {
         const updated = [...prev, stroke];
         saveStrokes(book.id, updated);
+        scheduleCloudSync(book.id, currentPage, bookmarks, notes, updated);
         return updated;
       });
     },
-    [book]
+    [book, currentPage, bookmarks, notes, scheduleCloudSync]
   );
 
   const handleUndoStroke = useCallback(() => {
@@ -330,9 +549,10 @@ export function App() {
       if (prev.length === 0) return prev;
       const updated = prev.slice(0, -1);
       saveStrokes(book.id, updated);
+      scheduleCloudSync(book.id, currentPage, bookmarks, notes, updated);
       return updated;
     });
-  }, [book]);
+  }, [book, currentPage, bookmarks, notes, scheduleCloudSync]);
 
   const handleExportNotes = useCallback(() => {
     if (!book) return;
@@ -399,6 +619,17 @@ export function App() {
       <div className="aether-bg h-full w-full">
         <DropPortal
           library={library}
+          driveConfigured={driveConfigured}
+          driveConnected={driveConnected}
+          driveBooks={driveBooks}
+          driveBusyText={driveBusyText}
+          driveProgress={driveProgress}
+          onConnectDrive={handleConnectDrive}
+          onDisconnectDrive={handleDisconnectDrive}
+          onRefreshDrive={refreshDrive}
+          onOpenDriveBook={handleOpenDriveBook}
+          onDeleteDriveBook={handleDeleteDriveBook}
+          onUploadLocalEntryToDrive={handleUploadLocalEntryToDrive}
           onFilesSelected={handleFilesSelected}
           onOpenLibraryEntry={handleOpenLibraryEntry}
           onDeleteLibraryEntry={handleDeleteLibraryEntry}
@@ -433,6 +664,7 @@ export function App() {
         isFullscreen={isFullscreen}
         isBookmarked={isBookmarked}
         notesCount={notes.length}
+        driveSyncStatus={driveSyncStatus}
         onJumpToPage={jumpToPage}
         onNext={handleNext}
         onPrev={handlePrev}
@@ -454,6 +686,7 @@ export function App() {
           book.destroy();
           setBook(null);
           refreshLibrary();
+          if (driveConnected) refreshDrive();
         }}
       />
 

@@ -4,6 +4,7 @@ import {
   BookOpen,
   ChevronLeft,
   ChevronRight,
+  Cloud,
   Columns2,
   FolderOpen,
   Grid2x2,
@@ -44,6 +45,7 @@ interface ControlHudProps {
   isFullscreen: boolean;
   isBookmarked: boolean;
   notesCount: number;
+  driveSyncStatus: 'off' | 'syncing' | 'synced';
   onJumpToPage: (page: number) => void;
   onNext: () => void;
   onPrev: () => void;
@@ -80,6 +82,7 @@ export const ControlHud: React.FC<ControlHudProps> = ({
   isFullscreen,
   isBookmarked,
   notesCount,
+  driveSyncStatus,
   onJumpToPage,
   onNext,
   onPrev,
@@ -152,6 +155,23 @@ export const ControlHud: React.FC<ControlHudProps> = ({
             <h1 className="truncate px-1 text-sm font-medium text-slate-200" title={book.title}>
               {book.title}
             </h1>
+
+            {driveSyncStatus !== 'off' && (
+              <span
+                title={
+                  driveSyncStatus === 'syncing'
+                    ? 'Syncing reading progress & notes to Google Drive...'
+                    : 'Synced with Google Drive across devices'
+                }
+                className={`ml-1 flex shrink-0 items-center ${
+                  driveSyncStatus === 'syncing'
+                    ? 'animate-pulse text-sky-400'
+                    : 'text-emerald-400'
+                }`}
+              >
+                <Cloud className="h-3.5 w-3.5" />
+              </span>
+            )}
           </div>
 
           <div className="glass-hud pointer-events-auto flex items-center gap-1 rounded-xl px-2 py-1.5">
