@@ -120,11 +120,30 @@ function loadGisScript(): Promise<void> {
   if (gisLoadPromise) return gisLoadPromise;
 
   gisLoadPromise = new Promise((resolve, reject) => {
+    const existing = document.querySelector<HTMLScriptElement>('script[src*="accounts.google.com/gsi/client"]');
+    if (existing) {
+      const check = window.setInterval(() => {
+        if (window.google?.accounts?.oauth2) {
+          window.clearInterval(check);
+          resolve();
+        }
+      }, 50);
+      window.setTimeout(() => {
+        window.clearInterval(check);
+        if (window.google?.accounts?.oauth2) resolve();
+        else {
+          gisLoadPromise = null;
+          reject(new Error('Google sign-in script timed out. Check ad-blockers and refresh.'));
+        }
+      }, 8000);
+      return;
+    }
+
     const script = document.createElement('script');
     script.src = GIS_SCRIPT_URL;
     script.async = true;
     script.defer = true;
-    script.onload = () => resolve();
+    script.onload = () => window.setTimeout(resolve, 150);
     script.onerror = () => {
       gisLoadPromise = null;
       reject(new Error('Failed to load Google Identity Services script.'));
@@ -135,39 +154,67 @@ function loadGisScript(): Promise<void> {
   return gisLoadPromise;
 }
 
-export async function connectGoogleDrive(interactive = true): Promise<string> {
+export function connectGoogleDrive(interactive = true): Promise<string> {
   const clientId = getGoogleClientId();
   if (!clientId) {
-    throw new Error(
-      'Google Drive is not configured yet. Add VITE_GOOGLE_CLIENT_ID in Vercel Environment Variables and redeploy.'
+    return Promise.reject(
+      new Error(
+        'Google Drive is not configured yet. Add GOOGLE_CLIENT_ID in Vercel Environment Variables and redeploy.'
+      )
     );
   }
 
-  await loadGisScript();
-  const oauth2 = window.google?.accounts?.oauth2;
-  if (!oauth2) {
-    throw new Error('Google OAuth client failed to initialize.');
-  }
+  const startOAuth = (): Promise<string> =>
+    new Promise<string>((resolve, reject) => {
+      const oauth2 = window.google?.accounts?.oauth2;
+      if (!oauth2 || typeof oauth2.initTokenClient !== 'function') {
+        reject(new Error('Google sign-in is still initializing. Please click Connect Google Drive again.'));
+        return;
+      }
 
-  return new Promise<string>((resolve, reject) => {
-    const tokenClient = oauth2.initTokenClient({
-      client_id: clientId,
-      scope: DRIVE_SCOPE,
-      callback: (resp) => {
-        if (resp.error || !resp.access_token) {
-          reject(new Error(resp.error_description || resp.error || 'Google sign-in was cancelled.'));
-          return;
-        }
-        saveSessionToken(resp.access_token, resp.expires_in ?? 3500);
-        resolve(resp.access_token);
-      },
-      error_callback: (err) => {
-        reject(new Error(err.message || 'Google sign-in popup was closed.'));
-      },
+      try {
+        const tokenClient = oauth2.initTokenClient({
+          client_id: clientId,
+          scope: DRIVE_SCOPE,
+          callback: (resp) => {
+            if (resp.error || !resp.access_token) {
+              reject(
+                new Error(resp.error_description || resp.error || 'Google sign-in was cancelled.')
+              );
+              return;
+            }
+            saveSessionToken(resp.access_token, resp.expires_in ?? 3500);
+            resolve(resp.access_token);
+          },
+          error_callback: (err) => {
+            reject(
+              new Error(
+                err.message ||
+                  'Google sign-in popup was blocked or closed. Please allow popups for this site and try again.'
+              )
+            );
+          },
+        });
+
+        tokenClient.requestAccessToken({ prompt: interactive ? 'select_account' : '' });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '';
+        reject(
+          new Error(
+            msg.includes('open')
+              ? 'Google sign-in popup was blocked or not ready. Please allow popups for this site and click Connect Google Drive again.'
+              : msg || 'Unable to open Google sign-in window.'
+          )
+        );
+      }
     });
 
-    tokenClient.requestAccessToken({ prompt: interactive ? 'select_account' : '' });
-  });
+  // Call synchronously within the click gesture whenever GSI is already preloaded
+  if (window.google?.accounts?.oauth2) {
+    return startOAuth();
+  }
+
+  return loadGisScript().then(() => startOAuth());
 }
 
 async function driveFetch(url: string, init: RequestInit = {}): Promise<Response> {
