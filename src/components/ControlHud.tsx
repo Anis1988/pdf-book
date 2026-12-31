@@ -514,8 +514,8 @@ export const ControlHud: React.FC<ControlHudProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => onZoomChange(Math.min(2.5, Number((zoom + 0.25).toFixed(2))))}
-              disabled={zoom >= 2.5}
+              onClick={() => onZoomChange(Math.min(3.5, Number((zoom + 0.25).toFixed(2))))}
+              disabled={zoom >= 3.5}
               title="Zoom in"
               className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-slate-300 transition-colors duration-150 hover:bg-white/8 hover:text-sky-300 disabled:opacity-30"
             >

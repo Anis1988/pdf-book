@@ -368,7 +368,7 @@ export function App() {
         jumpToPage(book.pageCount);
       } else if (e.key === '=' || e.key === '+') {
         e.preventDefault();
-        setZoom((z) => Math.min(2.5, Number((z + 0.25).toFixed(2))));
+        setZoom((z) => Math.min(3.5, Number((z + 0.25).toFixed(2))));
       } else if (e.key === '-') {
         e.preventDefault();
         setZoom((z) => Math.max(1, Number((z - 0.25).toFixed(2))));
@@ -477,6 +477,7 @@ export function App() {
             setFlipDirection(null);
             setPrevSpread(null);
           }}
+          onZoomChange={setZoom}
           onAddNote={handleAddNote}
           onUpdateNote={handleUpdateNote}
           onDeleteNote={handleDeleteNote}

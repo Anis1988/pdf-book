@@ -18,7 +18,11 @@ const naturalCollator = new Intl.Collator(undefined, {
   sensitivity: 'base',
 });
 
-function canvasToBlobUrl(canvas: HTMLCanvasElement, quality = 0.9): Promise<string> {
+function canvasToBlobUrl(
+  canvas: HTMLCanvasElement,
+  lossless = false,
+  quality = 0.92
+): Promise<string> {
   return new Promise((resolve, reject) => {
     canvas.toBlob(
       (blob) => {
@@ -28,8 +32,8 @@ function canvasToBlobUrl(canvas: HTMLCanvasElement, quality = 0.9): Promise<stri
         }
         resolve(URL.createObjectURL(blob));
       },
-      'image/webp',
-      quality
+      lossless ? 'image/png' : 'image/webp',
+      lossless ? undefined : quality
     );
   });
 }
@@ -99,7 +103,7 @@ async function createPdfBook(file: File): Promise<BookDocument> {
   firstPage.cleanup();
 
   const outline = await resolvePdfOutline(pdf);
-  const mainCache = new PageRenderCache(32);
+  const mainCache = new PageRenderCache(24);
   const thumbCache = new PageRenderCache(96);
 
   const renderPage = async (
@@ -108,16 +112,19 @@ async function createPdfBook(file: File): Promise<BookDocument> {
     signal?: AbortSignal
   ): Promise<string> => {
     const safePage = Math.max(1, Math.min(pageCount, pageNumber));
-    const bucketWidth = targetWidth <= 320 ? 260 : Math.min(1800, Math.ceil(targetWidth / 200) * 200);
-    const cache = bucketWidth <= 320 ? thumbCache : mainCache;
-    const cacheKey = `${safePage}@${bucketWidth}`;
+    const isThumb = targetWidth <= 320;
+    const dpr = isThumb ? 1 : Math.max(2, Math.min(window.devicePixelRatio || 2, 3));
+    const rawPixelWidth = isThumb
+      ? 280
+      : Math.min(4096, Math.max(1600, Math.ceil((targetWidth * dpr) / 320) * 320));
+    const cache = isThumb ? thumbCache : mainCache;
+    const cacheKey = `${safePage}@${rawPixelWidth}`;
 
     return cache.getOrCompute(cacheKey, async () => {
       if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
       const page = await pdf.getPage(safePage);
       const baseViewport = page.getViewport({ scale: 1 });
-      const dpr = bucketWidth <= 320 ? 1 : Math.min(window.devicePixelRatio || 1, 2);
-      const scale = (bucketWidth * dpr) / baseViewport.width;
+      const scale = rawPixelWidth / baseViewport.width;
       const viewport = page.getViewport({ scale });
 
       const canvas = document.createElement('canvas');
@@ -127,6 +134,8 @@ async function createPdfBook(file: File): Promise<BookDocument> {
       const ctx = canvas.getContext('2d', { alpha: false });
       if (!ctx) throw new Error('Unable to acquire 2D canvas context.');
 
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
       ctx.fillStyle = '#ffffff';
       ctx.fillRect(0, 0, canvas.width, canvas.height);
 
@@ -147,7 +156,7 @@ async function createPdfBook(file: File): Promise<BookDocument> {
         page.cleanup();
       }
 
-      return canvasToBlobUrl(canvas, bucketWidth <= 320 ? 0.72 : 0.92);
+      return canvasToBlobUrl(canvas, !isThumb, 0.78);
     });
   };
 
@@ -354,7 +363,10 @@ async function createTextBook(file: File): Promise<BookDocument> {
 
   const renderPage = async (pageNumber: number, targetWidth: number): Promise<string> => {
     const safe = Math.max(1, Math.min(pages.length, pageNumber));
-    const bucket = targetWidth <= 320 ? 320 : 1000;
+    const isThumb = targetWidth <= 320;
+    const bucket = isThumb
+      ? 320
+      : Math.min(2400, Math.max(1600, Math.ceil(targetWidth / 400) * 400));
     return cache.getOrCompute(`${safe}@${bucket}`, async () => {
       const width = bucket;
       const height = Math.round(bucket / 0.72);
@@ -394,7 +406,7 @@ async function createTextBook(file: File): Promise<BookDocument> {
         y += lineH;
       }
 
-      return canvasToBlobUrl(canvas, 0.88);
+      return canvasToBlobUrl(canvas, !isThumb, 0.78);
     });
   };
 
@@ -492,7 +504,9 @@ export function createDemoBook(pageCount = 1200): BookDocument {
   const renderPage = async (pageNumber: number, targetWidth: number): Promise<string> => {
     const safe = Math.max(1, Math.min(pageCount, pageNumber));
     const isThumb = targetWidth <= 320;
-    const width = isThumb ? 280 : 960;
+    const width = isThumb
+      ? 280
+      : Math.min(2400, Math.max(1600, Math.ceil(targetWidth / 400) * 400));
     const height = Math.round(width / 0.72);
     const targetCache = isThumb ? thumbCache : cache;
 
@@ -672,7 +686,7 @@ export function createDemoBook(pageCount = 1200): BookDocument {
         ctx.textAlign = 'left';
       }
 
-      return canvasToBlobUrl(canvas, isThumb ? 0.72 : 0.9);
+      return canvasToBlobUrl(canvas, !isThumb, 0.78);
     });
   };
 

@@ -1,5 +1,5 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { ChevronLeft, ChevronRight } from 'lucide-react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { ChevronLeft, ChevronRight, Move } from 'lucide-react';
 import type {
   AnnotationTool,
   BookDocument,
@@ -27,6 +27,7 @@ interface BookStageProps {
   onNext: () => void;
   onPrev: () => void;
   onFlipComplete: () => void;
+  onZoomChange: (nextZoom: number) => void;
   onAddNote: (page: number, x: number, y: number, color: HighlightColor) => string;
   onUpdateNote: (id: string, text: string) => void;
   onDeleteNote: (id: string) => void;
@@ -210,6 +211,7 @@ export const BookStage: React.FC<BookStageProps> = ({
   onNext,
   onPrev,
   onFlipComplete,
+  onZoomChange,
   onAddNote,
   onUpdateNote,
   onDeleteNote,
@@ -218,18 +220,24 @@ export const BookStage: React.FC<BookStageProps> = ({
   const stageRef = useRef<HTMLDivElement>(null);
   const [stageSize, setStageSize] = useState({ width: 1100, height: 720 });
   const [pan, setPan] = useState({ x: 0, y: 0 });
+  const [isPanning, setIsPanning] = useState(false);
   const [curl, setCurl] = useState<CornerCurlState | null>(null);
+  const [debouncedZoom, setDebouncedZoom] = useState(zoom);
 
-  const panDragRef = useRef<{ startX: number; startY: number; origX: number; origY: number } | null>(
-    null
-  );
+  const panDragRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    origX: number;
+    origY: number;
+  } | null>(null);
   const touchStartX = useRef<number | null>(null);
 
+  // Debounce high-res re-rendering slightly while zooming so zoom stays fluid
   useEffect(() => {
-    if (zoom <= 1) {
-      setPan({ x: 0, y: 0 });
-    }
-  }, [zoom, currentPage]);
+    const t = window.setTimeout(() => setDebouncedZoom(zoom), 120);
+    return () => window.clearTimeout(t);
+  }, [zoom]);
 
   useEffect(() => {
     const el = stageRef.current;
@@ -274,12 +282,45 @@ export const BookStage: React.FC<BookStageProps> = ({
     }
   }
 
-  const renderTargetWidth = Math.round(pageW * Math.min(zoom, 2));
+  const totalBookW = viewMode === 'spread' ? pageW * 2 : pageW;
 
+  // Clamp pan so users can freely reach every edge & corner of the zoomed book without losing it off-screen
+  const clampPan = useCallback(
+    (x: number, y: number, currentZoom: number) => {
+      if (currentZoom <= 1) return { x: 0, y: 0 };
+      const scaledW = totalBookW * currentZoom;
+      const scaledH = pageH * currentZoom;
+      const maxPanX = Math.max(0, (scaledW - stageSize.width) / 2 + 100);
+      const maxPanY = Math.max(0, (scaledH - stageSize.height) / 2 + 100);
+      return {
+        x: Math.max(-maxPanX, Math.min(maxPanX, x)),
+        y: Math.max(-maxPanY, Math.min(maxPanY, y)),
+      };
+    },
+    [totalBookW, pageH, stageSize.width, stageSize.height]
+  );
+
+  // Re-clamp pan whenever zoom or viewport changes, and reset when returning to 1x or flipping pages
+  useEffect(() => {
+    if (zoom <= 1) {
+      setPan({ x: 0, y: 0 });
+    } else {
+      setPan((prev) => clampPan(prev.x, prev.y, zoom));
+    }
+  }, [zoom, clampPan]);
+
+  useEffect(() => {
+    setPan({ x: 0, y: 0 });
+  }, [currentPage]);
+
+  // High-resolution render width scales with zoom for razor-sharp readability
+  const renderTargetWidth = Math.round(Math.max(900, pageW) * Math.max(1, debouncedZoom));
+
+  // Background prefetch adjacent spreads at full crisp base resolution
   useEffect(() => {
     const pagesToPrefetch: number[] = [];
     const step = viewMode === 'spread' ? 2 : 1;
-    for (let offset = 1; offset <= 3; offset++) {
+    for (let offset = 1; offset <= 2; offset++) {
       const fwd = currentPage + offset * step;
       const bwd = currentPage - offset * step;
       if (fwd <= book.pageCount) pagesToPrefetch.push(fwd);
@@ -289,10 +330,10 @@ export const BookStage: React.FC<BookStageProps> = ({
     }
 
     const timer = window.setTimeout(() => {
-      pagesToPrefetch.slice(0, 6).forEach((p) => {
-        book.renderPage(p, pageW).catch(() => {});
+      pagesToPrefetch.slice(0, 4).forEach((p) => {
+        book.renderPage(p, Math.max(900, pageW)).catch(() => {});
       });
-    }, 120);
+    }, 160);
 
     return () => window.clearTimeout(timer);
   }, [book, currentPage, pageW, viewMode]);
@@ -303,7 +344,6 @@ export const BookStage: React.FC<BookStageProps> = ({
       ? currentPage < book.pageCount
       : (spread.right ?? spread.left ?? 1) < book.pageCount;
 
-  // Next / Prev spread targets for live corner-curl preview
   const nextSpreadTarget = canGoNext
     ? getSpreadPages(
         viewMode === 'single' ? currentPage + 1 : (spread.right ?? spread.left ?? 1) + 1,
@@ -324,9 +364,40 @@ export const BookStage: React.FC<BookStageProps> = ({
       )
     : null;
 
+  // Native non-passive wheel listener so two-finger trackpad scroll pans smoothly & pinch/Ctrl+wheel zooms
+  useEffect(() => {
+    const el = stageRef.current;
+    if (!el) return;
+
+    const handleWheel = (e: WheelEvent) => {
+      if (e.ctrlKey || e.metaKey) {
+        e.preventDefault();
+        const delta = -e.deltaY * 0.004;
+        const nextZoom = Math.max(1, Math.min(3.5, Number((zoom + delta).toFixed(2))));
+        onZoomChange(nextZoom);
+        return;
+      }
+
+      if (zoom > 1) {
+        e.preventDefault();
+        setPan((prev) => clampPan(prev.x - e.deltaX, prev.y - e.deltaY, zoom));
+      }
+    };
+
+    el.addEventListener('wheel', handleWheel, { passive: false });
+    return () => el.removeEventListener('wheel', handleWheel);
+  }, [zoom, clampPan, onZoomChange]);
+
   const handleStagePointerDown = (e: React.PointerEvent) => {
-    if (zoom <= 1) return;
+    if (zoom <= 1 || annotationTool !== 'none') return;
+    // Don't hijack clicks on buttons or note inputs
+    if ((e.target as HTMLElement).closest('button, textarea, input')) return;
+
+    e.preventDefault();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    setIsPanning(true);
     panDragRef.current = {
+      pointerId: e.pointerId,
       startX: e.clientX,
       startY: e.clientY,
       origX: pan.x,
@@ -336,10 +407,9 @@ export const BookStage: React.FC<BookStageProps> = ({
 
   const handleStagePointerMove = (e: React.PointerEvent) => {
     if (panDragRef.current) {
-      setPan({
-        x: panDragRef.current.origX + (e.clientX - panDragRef.current.startX),
-        y: panDragRef.current.origY + (e.clientY - panDragRef.current.startY),
-      });
+      const nextX = panDragRef.current.origX + (e.clientX - panDragRef.current.startX);
+      const nextY = panDragRef.current.origY + (e.clientY - panDragRef.current.startY);
+      setPan(clampPan(nextX, nextY, zoom));
       return;
     }
 
@@ -358,22 +428,34 @@ export const BookStage: React.FC<BookStageProps> = ({
     setCurl(null);
 
     if (!moved) {
-      // Crisp 1-click flip
       if (direction === 'next' && canGoNext) onNext();
       if (direction === 'prev' && canGoPrev) onPrev();
       return;
     }
 
-    // Complete flip if dragged past 24% threshold
     if (progress >= 0.24) {
       if (direction === 'next' && canGoNext) onNext();
       if (direction === 'prev' && canGoPrev) onPrev();
     }
   };
 
-  const handleStagePointerUp = () => {
-    panDragRef.current = null;
+  const handleStagePointerUp = (e: React.PointerEvent) => {
+    if (panDragRef.current) {
+      try {
+        e.currentTarget.releasePointerCapture(panDragRef.current.pointerId);
+      } catch {
+        // ignore
+      }
+      panDragRef.current = null;
+      setIsPanning(false);
+    }
     finishCurl();
+  };
+
+  const handleDoubleClick = (e: React.MouseEvent) => {
+    if (annotationTool !== 'none') return;
+    if ((e.target as HTMLElement).closest('button, textarea, input')) return;
+    onZoomChange(zoom > 1 ? 1 : 2);
   };
 
   const startPageCurl = (direction: 'next' | 'prev', e: React.PointerEvent) => {
@@ -416,12 +498,25 @@ export const BookStage: React.FC<BookStageProps> = ({
       onPointerMove={handleStagePointerMove}
       onPointerUp={handleStagePointerUp}
       onPointerCancel={handleStagePointerUp}
+      onDoubleClick={handleDoubleClick}
       onTouchStart={handleTouchStart}
       onTouchEnd={handleTouchEnd}
-      className={`book-perspective relative flex h-full w-full items-center justify-center overflow-hidden ${
-        zoom > 1 ? 'cursor-grab active:cursor-grabbing' : ''
+      className={`book-perspective relative flex h-full w-full touch-none items-center justify-center overflow-hidden ${
+        zoom > 1 && annotationTool === 'none'
+          ? isPanning
+            ? 'cursor-grabbing'
+            : 'cursor-grab'
+          : ''
       }`}
     >
+      {/* Subtle Pan Hint Pill when zoomed in */}
+      {zoom > 1 && annotationTool === 'none' && (
+        <div className="glass-hud pointer-events-none absolute top-3 left-1/2 z-30 flex -translate-x-1/2 items-center gap-2 rounded-full border border-sky-400/30 px-3 py-1 text-xs text-sky-200">
+          <Move className="h-3.5 w-3.5 text-sky-300" />
+          <span>Drag or scroll to move around · Double-click to reset</span>
+        </div>
+      )}
+
       {/* Side Quick-Flip Buttons (Desktop) */}
       <button
         type="button"
@@ -447,9 +542,9 @@ export const BookStage: React.FC<BookStageProps> = ({
       <div
         style={{
           transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoom})`,
-          transition: panDragRef.current
+          transition: isPanning
             ? 'none'
-            : 'transform 180ms cubic-bezier(0.22, 1, 0.36, 1)',
+            : 'transform 160ms cubic-bezier(0.22, 1, 0.36, 1)',
         }}
         className="relative flex items-center justify-center"
       >
@@ -458,7 +553,7 @@ export const BookStage: React.FC<BookStageProps> = ({
             style={{ width: pageW * 2, height: pageH }}
             className="book-shell relative flex rounded-md bg-[#070b14]"
           >
-            {/* Left Page (reveals previous left page underneath while dragging prev) */}
+            {/* Left Page */}
             <div
               onPointerDown={(e) => startPageCurl('prev', e)}
               style={{ width: pageW, height: pageH }}
@@ -491,7 +586,7 @@ export const BookStage: React.FC<BookStageProps> = ({
             {/* Center Luminous Spine Line */}
             <div className="pointer-events-none absolute inset-y-0 left-1/2 z-10 w-[2px] -translate-x-1/2 bg-gradient-to-b from-sky-400/20 via-sky-300/40 to-sky-400/20" />
 
-            {/* Right Page (reveals next right page underneath while dragging next) */}
+            {/* Right Page */}
             <div
               onPointerDown={(e) => startPageCurl('next', e)}
               style={{ width: pageW, height: pageH }}
