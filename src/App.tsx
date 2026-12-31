@@ -7,6 +7,7 @@ import { ThumbnailGridModal } from './components/ThumbnailGridModal';
 import { createDemoBook, openBookFromFiles } from './lib/documentEngine';
 import {
   connectGoogleDrive,
+  consumeOAuthRedirectError,
   deleteDriveFile,
   downloadDriveBook,
   getActiveAccessToken,
@@ -65,11 +66,11 @@ export function App() {
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [driveConnected, setDriveConnected] = useState(() => Boolean(restoreSavedDriveSession()));
+  const [error, setError] = useState<string | null>(() => consumeOAuthRedirectError());
 
   // Google Drive Cloud Sync state
   const driveConfigured = isGoogleDriveConfigured();
-  const [driveConnected, setDriveConnected] = useState(() => Boolean(restoreSavedDriveSession()));
   const [driveBooks, setDriveBooks] = useState<DriveBookFile[]>([]);
   const [driveBusyText, setDriveBusyText] = useState<string | null>(null);
   const [driveProgress, setDriveProgress] = useState<number | null>(null);
@@ -294,18 +295,15 @@ export function App() {
   const handleConnectDrive = useCallback(async () => {
     setError(null);
     setIsLoading(true);
-    setDriveBusyText('Connecting to Google Drive...');
+    setDriveBusyText('Redirecting to Google sign-in...');
     try {
-      await connectGoogleDrive(true);
-      setDriveConnected(true);
-      await refreshDrive();
+      await connectGoogleDrive();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to connect Google Drive.');
-    } finally {
       setIsLoading(false);
       setDriveBusyText(null);
     }
-  }, [refreshDrive]);
+  }, []);
 
   const handleDisconnectDrive = useCallback(() => {
     signOutGoogleDrive();

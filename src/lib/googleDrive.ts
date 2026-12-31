@@ -1,6 +1,6 @@
 import type { CloudSyncPayload, DriveBookFile } from '../types/book';
 
-const GIS_SCRIPT_URL = 'https://accounts.google.com/gsi/client';
+const GOOGLE_OAUTH_URL = 'https://accounts.google.com/o/oauth2/v2/auth';
 const DRIVE_API_BASE = 'https://www.googleapis.com/drive/v3';
 const DRIVE_UPLOAD_BASE = 'https://www.googleapis.com/upload/drive/v3';
 const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive';
@@ -11,40 +11,11 @@ const SESSION_EXPIRY_KEY = 'aetherfolio:gdrive-expiry';
 
 const SUPPORTED_BOOK_RE = /\.(pdf|cbz|zip|txt|md|markdown)$/i;
 
-interface TokenResponse {
-  access_token?: string;
-  expires_in?: number;
-  error?: string;
-  error_description?: string;
-}
-
-interface GoogleAccountsOAuth2 {
-  initTokenClient: (config: {
-    client_id: string;
-    scope: string;
-    callback: (response: TokenResponse) => void;
-    error_callback?: (error: { type?: string; message?: string }) => void;
-  }) => {
-    requestAccessToken: (opts?: { prompt?: string }) => void;
-  };
-  revoke: (token: string, done?: () => void) => void;
-}
-
-declare global {
-  interface Window {
-    google?: {
-      accounts?: {
-        oauth2?: GoogleAccountsOAuth2;
-      };
-    };
-  }
-}
-
-let gisLoadPromise: Promise<void> | null = null;
 let cachedAccessToken: string | null = null;
 let cachedTokenExpiry = 0;
 let cachedFolderId: string | null = null;
 let cachedSyncFileId: string | null = null;
+let lastOAuthHashError: string | null = null;
 
 export function getGoogleClientId(): string {
   const id =
@@ -58,7 +29,53 @@ export function isGoogleDriveConfigured(): boolean {
   return Boolean(getGoogleClientId());
 }
 
+export function consumeOAuthRedirectError(): string | null {
+  const err = lastOAuthHashError;
+  lastOAuthHashError = null;
+  return err;
+}
+
+function saveSessionToken(token: string, expiresInSec: number): void {
+  const expiry = Date.now() + expiresInSec * 1000;
+  cachedAccessToken = token;
+  cachedTokenExpiry = expiry;
+  try {
+    sessionStorage.setItem(SESSION_TOKEN_KEY, token);
+    sessionStorage.setItem(SESSION_EXPIRY_KEY, String(expiry));
+  } catch {
+    // ignore
+  }
+}
+
+/**
+ * Checks URL hash for a fresh Google OAuth redirect token first, then falls back to sessionStorage.
+ */
 export function restoreSavedDriveSession(): string | null {
+  if (typeof window !== 'undefined' && window.location.hash.length > 1) {
+    const params = new URLSearchParams(window.location.hash.slice(1));
+    const hashError = params.get('error');
+    const hashToken = params.get('access_token');
+    const expiresIn = Number(params.get('expires_in') || '3500');
+
+    if (hashToken || hashError) {
+      // Strip OAuth tokens/errors from the address bar cleanly
+      window.history.replaceState(null, '', window.location.pathname + window.location.search);
+    }
+
+    if (hashError) {
+      lastOAuthHashError =
+        hashError === 'access_denied'
+          ? 'Google Drive sign-in was cancelled.'
+          : `Google sign-in error: ${hashError}`;
+      return null;
+    }
+
+    if (hashToken) {
+      saveSessionToken(hashToken, Number.isFinite(expiresIn) ? expiresIn : 3500);
+      return hashToken;
+    }
+  }
+
   try {
     const token = sessionStorage.getItem(SESSION_TOKEN_KEY);
     const expiry = Number(sessionStorage.getItem(SESSION_EXPIRY_KEY) || '0');
@@ -80,20 +97,7 @@ export function getActiveAccessToken(): string | null {
   return restoreSavedDriveSession();
 }
 
-function saveSessionToken(token: string, expiresInSec: number): void {
-  const expiry = Date.now() + expiresInSec * 1000;
-  cachedAccessToken = token;
-  cachedTokenExpiry = expiry;
-  try {
-    sessionStorage.setItem(SESSION_TOKEN_KEY, token);
-    sessionStorage.setItem(SESSION_EXPIRY_KEY, String(expiry));
-  } catch {
-    // ignore
-  }
-}
-
 export function signOutGoogleDrive(): void {
-  const token = cachedAccessToken;
   cachedAccessToken = null;
   cachedTokenExpiry = 0;
   cachedFolderId = null;
@@ -104,117 +108,30 @@ export function signOutGoogleDrive(): void {
   } catch {
     // ignore
   }
-  if (token && window.google?.accounts?.oauth2) {
-    try {
-      window.google.accounts.oauth2.revoke(token);
-    } catch {
-      // ignore
-    }
-  }
 }
 
-function loadGisScript(): Promise<void> {
-  if (window.google?.accounts?.oauth2) {
-    return Promise.resolve();
-  }
-  if (gisLoadPromise) return gisLoadPromise;
-
-  gisLoadPromise = new Promise((resolve, reject) => {
-    const existing = document.querySelector<HTMLScriptElement>('script[src*="accounts.google.com/gsi/client"]');
-    if (existing) {
-      const check = window.setInterval(() => {
-        if (window.google?.accounts?.oauth2) {
-          window.clearInterval(check);
-          resolve();
-        }
-      }, 50);
-      window.setTimeout(() => {
-        window.clearInterval(check);
-        if (window.google?.accounts?.oauth2) resolve();
-        else {
-          gisLoadPromise = null;
-          reject(new Error('Google sign-in script timed out. Check ad-blockers and refresh.'));
-        }
-      }, 8000);
-      return;
-    }
-
-    const script = document.createElement('script');
-    script.src = GIS_SCRIPT_URL;
-    script.async = true;
-    script.defer = true;
-    script.onload = () => window.setTimeout(resolve, 150);
-    script.onerror = () => {
-      gisLoadPromise = null;
-      reject(new Error('Failed to load Google Identity Services script.'));
-    };
-    document.head.appendChild(script);
-  });
-
-  return gisLoadPromise;
-}
-
-export function connectGoogleDrive(interactive = true): Promise<string> {
+/**
+ * Starts a clean full-page OAuth 2.0 redirect to Google (no popups, no external JS SDK).
+ */
+export async function connectGoogleDrive(): Promise<void> {
   const clientId = getGoogleClientId();
   if (!clientId) {
-    return Promise.reject(
-      new Error(
-        'Google Drive is not configured yet. Add GOOGLE_CLIENT_ID in Vercel Environment Variables and redeploy.'
-      )
+    throw new Error(
+      'Google Drive is not configured yet. Add GOOGLE_CLIENT_ID in Vercel Environment Variables and redeploy.'
     );
   }
 
-  const startOAuth = (): Promise<string> =>
-    new Promise<string>((resolve, reject) => {
-      const oauth2 = window.google?.accounts?.oauth2;
-      if (!oauth2 || typeof oauth2.initTokenClient !== 'function') {
-        reject(new Error('Google sign-in is still initializing. Please click Connect Google Drive again.'));
-        return;
-      }
+  const redirectUri = window.location.origin;
+  const params = new URLSearchParams({
+    client_id: clientId,
+    redirect_uri: redirectUri,
+    response_type: 'token',
+    scope: DRIVE_SCOPE,
+    include_granted_scopes: 'true',
+    prompt: 'select_account',
+  });
 
-      try {
-        const tokenClient = oauth2.initTokenClient({
-          client_id: clientId,
-          scope: DRIVE_SCOPE,
-          callback: (resp) => {
-            if (resp.error || !resp.access_token) {
-              reject(
-                new Error(resp.error_description || resp.error || 'Google sign-in was cancelled.')
-              );
-              return;
-            }
-            saveSessionToken(resp.access_token, resp.expires_in ?? 3500);
-            resolve(resp.access_token);
-          },
-          error_callback: (err) => {
-            reject(
-              new Error(
-                err.message ||
-                  'Google sign-in popup was blocked or closed. Please allow popups for this site and try again.'
-              )
-            );
-          },
-        });
-
-        tokenClient.requestAccessToken({ prompt: interactive ? 'select_account' : '' });
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : '';
-        reject(
-          new Error(
-            msg.includes('open')
-              ? 'Google sign-in popup was blocked or not ready. Please allow popups for this site and click Connect Google Drive again.'
-              : msg || 'Unable to open Google sign-in window.'
-          )
-        );
-      }
-    });
-
-  // Call synchronously within the click gesture whenever GSI is already preloaded
-  if (window.google?.accounts?.oauth2) {
-    return startOAuth();
-  }
-
-  return loadGisScript().then(() => startOAuth());
+  window.location.assign(`${GOOGLE_OAUTH_URL}?${params.toString()}`);
 }
 
 async function driveFetch(url: string, init: RequestInit = {}): Promise<Response> {
@@ -313,7 +230,6 @@ export async function uploadBookToDrive(
   const token = getActiveAccessToken();
   if (!token) throw new Error('Not signed in to Google Drive.');
 
-  // Skip duplicate upload if exact same filename + size already exists in the folder
   const existingBooks = await listDriveBooks();
   const duplicate = existingBooks.find(
     (b) => b.name === file.name && Math.abs(b.size - file.size) < 16
