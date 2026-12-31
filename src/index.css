@@ -69,6 +69,51 @@ body,
     inset 0 1px 0 rgba(255, 255, 255, 0.06);
 }
 
+/* Smart Night-Paper Reading Filters */
+.reading-theme-night {
+  filter: invert(0.92) hue-rotate(180deg) contrast(0.95) brightness(0.96);
+}
+
+.reading-theme-amber {
+  filter: sepia(0.38) contrast(0.95) brightness(0.92) saturate(1.08);
+}
+
+/* 3D Local Bookshelf Cards */
+.shelf-book-card {
+  box-shadow:
+    -4px 8px 24px rgba(0, 0, 0, 0.65),
+    0 0 0 1px rgba(56, 189, 248, 0.16);
+  transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.shelf-book-card:hover:not(:disabled) {
+  transform: translateY(-6px) rotateY(-8deg);
+  box-shadow:
+    -8px 18px 36px rgba(0, 0, 0, 0.78),
+    0 0 28px rgba(56, 189, 248, 0.25);
+}
+
+/* Corner-Curl Hover Affordances */
+.corner-curl-hint-right {
+  background: linear-gradient(
+    315deg,
+    rgba(56, 189, 248, 0.42) 0%,
+    rgba(14, 165, 233, 0.18) 38%,
+    rgba(5, 7, 11, 0.35) 50%,
+    transparent 52%
+  );
+}
+
+.corner-curl-hint-left {
+  background: linear-gradient(
+    45deg,
+    rgba(56, 189, 248, 0.42) 0%,
+    rgba(14, 165, 233, 0.18) 38%,
+    rgba(5, 7, 11, 0.35) 50%,
+    transparent 52%
+  );
+}
+
 /* 3D Book Stage & Flip Physics */
 .book-perspective {
   perspective: 2400px;

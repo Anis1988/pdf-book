@@ -2,6 +2,12 @@ export type BookSourceType = 'pdf' | 'images' | 'archive' | 'text' | 'demo';
 
 export type ViewMode = 'spread' | 'single';
 
+export type ReadingTheme = 'original' | 'night' | 'amber';
+
+export type AnnotationTool = 'none' | 'note' | 'highlight';
+
+export type HighlightColor = 'cyan' | 'amber' | 'rose';
+
 export interface OutlineItem {
   title: string;
   page: number;
@@ -14,9 +20,40 @@ export interface BookmarkItem {
   createdAt: number;
 }
 
+export interface PageNote {
+  id: string;
+  page: number;
+  /** Normalized 0..1 coordinates on the page */
+  x: number;
+  y: number;
+  text: string;
+  color: HighlightColor;
+  createdAt: number;
+}
+
+export interface PageStroke {
+  id: string;
+  page: number;
+  color: HighlightColor;
+  /** Normalized 0..1 points */
+  points: Array<{ x: number; y: number }>;
+}
+
 export interface SearchMatch {
   page: number;
   snippet: string;
+}
+
+export interface LibraryEntry {
+  id: string;
+  title: string;
+  sourceType: BookSourceType;
+  pageCount: number;
+  lastPage: number;
+  coverDataUrl: string | null;
+  updatedAt: number;
+  /** Stored raw files for instant reopen (omitted for synthetic demo) */
+  files?: File[];
 }
 
 export interface BookDocument {

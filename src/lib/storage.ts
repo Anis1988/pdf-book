@@ -1,7 +1,10 @@
-import type { BookmarkItem } from '../types/book';
+import type { BookmarkItem, PageNote, PageStroke, ReadingTheme } from '../types/book';
 
 const PROGRESS_PREFIX = 'aetherfolio:progress:';
 const BOOKMARKS_PREFIX = 'aetherfolio:bookmarks:';
+const NOTES_PREFIX = 'aetherfolio:notes:';
+const STROKES_PREFIX = 'aetherfolio:strokes:';
+const THEME_KEY = 'aetherfolio:reading-theme';
 
 export function loadReadingProgress(docId: string): number {
   try {
@@ -38,4 +41,117 @@ export function saveBookmarks(docId: string, bookmarks: BookmarkItem[]): void {
   } catch {
     // ignore quota errors
   }
+}
+
+export function loadNotes(docId: string): PageNote[] {
+  try {
+    const raw = localStorage.getItem(`${NOTES_PREFIX}${docId}`);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveNotes(docId: string, notes: PageNote[]): void {
+  try {
+    localStorage.setItem(`${NOTES_PREFIX}${docId}`, JSON.stringify(notes));
+  } catch {
+    // ignore quota errors
+  }
+}
+
+export function loadStrokes(docId: string): PageStroke[] {
+  try {
+    const raw = localStorage.getItem(`${STROKES_PREFIX}${docId}`);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveStrokes(docId: string, strokes: PageStroke[]): void {
+  try {
+    localStorage.setItem(`${STROKES_PREFIX}${docId}`, JSON.stringify(strokes));
+  } catch {
+    // ignore quota errors
+  }
+}
+
+export function loadReadingTheme(): ReadingTheme {
+  try {
+    const raw = localStorage.getItem(THEME_KEY);
+    if (raw === 'night' || raw === 'amber' || raw === 'original') return raw;
+    return 'original';
+  } catch {
+    return 'original';
+  }
+}
+
+export function saveReadingTheme(theme: ReadingTheme): void {
+  try {
+    localStorage.setItem(THEME_KEY, theme);
+  } catch {
+    // ignore
+  }
+}
+
+export function exportBookNotesMarkdown(
+  title: string,
+  pageCount: number,
+  bookmarks: BookmarkItem[],
+  notes: PageNote[],
+  strokes: PageStroke[]
+): void {
+  const lines: string[] = [
+    `# ${title} — Reading Notes`,
+    '',
+    `- **Total Pages:** ${pageCount.toLocaleString()}`,
+    `- **Exported:** ${new Date().toLocaleString()}`,
+    `- **Bookmarks:** ${bookmarks.length} | **Pinned Notes:** ${notes.length} | **Highlight Strokes:** ${strokes.length}`,
+    '',
+  ];
+
+  if (bookmarks.length > 0) {
+    lines.push('## Bookmarks', '');
+    for (const bm of [...bookmarks].sort((a, b) => a.page - b.page)) {
+      lines.push(`- **Page ${bm.page}** — ${bm.label}`);
+    }
+    lines.push('');
+  }
+
+  if (notes.length > 0) {
+    lines.push('## Pinned Notes', '');
+    const sortedNotes = [...notes].sort((a, b) => a.page - b.page || a.createdAt - b.createdAt);
+    let lastPage = -1;
+    for (const note of sortedNotes) {
+      if (note.page !== lastPage) {
+        lines.push(`### Page ${note.page}`, '');
+        lastPage = note.page;
+      }
+      lines.push(`- ${note.text.trim() || '(Empty note)'}`);
+    }
+    lines.push('');
+  }
+
+  const highlightedPages = Array.from(new Set(strokes.map((s) => s.page))).sort((a, b) => a - b);
+  if (highlightedPages.length > 0) {
+    lines.push('## Highlighted Pages', '');
+    lines.push(`Pages with visual highlights: ${highlightedPages.map((p) => `p. ${p}`).join(', ')}`);
+    lines.push('');
+  }
+
+  const blob = new Blob([lines.join('\n')], { type: 'text/markdown;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  const safeName = title.replace(/[^a-z0-9-_]+/gi, '-').replace(/^-+|-+$/g, '').toLowerCase() || 'book';
+  a.href = url;
+  a.download = `${safeName}-notes.md`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }

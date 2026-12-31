@@ -5,21 +5,47 @@ import { DropPortal } from './components/DropPortal';
 import { SidebarDrawer } from './components/SidebarDrawer';
 import { ThumbnailGridModal } from './components/ThumbnailGridModal';
 import { createDemoBook, openBookFromFiles } from './lib/documentEngine';
+import {
+  deleteLibraryEntry,
+  listLibraryEntries,
+  saveLibraryEntry,
+  updateLibraryProgress,
+  urlToCoverDataUrl,
+} from './lib/libraryDb';
 import { playFlipSound } from './lib/soundFx';
 import {
+  exportBookNotesMarkdown,
   loadBookmarks,
+  loadNotes,
   loadReadingProgress,
+  loadReadingTheme,
+  loadStrokes,
   saveBookmarks,
+  saveNotes,
   saveReadingProgress,
+  saveReadingTheme,
+  saveStrokes,
 } from './lib/storage';
-import type { BookDocument, BookmarkItem, ViewMode } from './types/book';
+import type {
+  AnnotationTool,
+  BookDocument,
+  BookmarkItem,
+  HighlightColor,
+  LibraryEntry,
+  PageNote,
+  PageStroke,
+  ReadingTheme,
+  ViewMode,
+} from './types/book';
 
 export function App() {
   const [book, setBook] = useState<BookDocument | null>(null);
+  const [library, setLibrary] = useState<LibraryEntry[]>([]);
   const [currentPage, setCurrentPage] = useState(1);
   const [viewMode, setViewMode] = useState<ViewMode>(() =>
     typeof window !== 'undefined' && window.innerWidth < 860 ? 'single' : 'spread'
   );
+  const [readingTheme, setReadingTheme] = useState<ReadingTheme>(() => loadReadingTheme());
   const [zoom, setZoom] = useState(1);
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -27,8 +53,15 @@ export function App() {
   const [error, setError] = useState<string | null>(null);
 
   const [bookmarks, setBookmarks] = useState<BookmarkItem[]>([]);
+  const [notes, setNotes] = useState<PageNote[]>([]);
+  const [strokes, setStrokes] = useState<PageStroke[]>([]);
+  const [annotationTool, setAnnotationTool] = useState<AnnotationTool>('none');
+  const [activeColor, setActiveColor] = useState<HighlightColor>('cyan');
+
   const [sidebarOpen, setSidebarOpen] = useState(false);
-  const [sidebarTab, setSidebarTab] = useState<'outline' | 'bookmarks' | 'search'>('outline');
+  const [sidebarTab, setSidebarTab] = useState<'outline' | 'bookmarks' | 'notes' | 'search'>(
+    'outline'
+  );
   const [thumbnailsOpen, setThumbnailsOpen] = useState(false);
 
   // 3D page-flip animation state
@@ -38,6 +71,16 @@ export function App() {
     null
   );
 
+  // Load IndexedDB local bookshelf on mount
+  const refreshLibrary = useCallback(async () => {
+    const entries = await listLibraryEntries();
+    setLibrary(entries);
+  }, []);
+
+  useEffect(() => {
+    refreshLibrary();
+  }, [refreshLibrary]);
+
   // Clean up previous book resources on unmount or replacement
   useEffect(() => {
     return () => {
@@ -45,28 +88,58 @@ export function App() {
     };
   }, [book]);
 
-  // Keep fullscreen state in sync with browser API
   useEffect(() => {
     const onFsChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
     document.addEventListener('fullscreenchange', onFsChange);
     return () => document.removeEventListener('fullscreenchange', onFsChange);
   }, []);
 
-  const activateBook = useCallback((nextBook: BookDocument) => {
-    setBook((prev) => {
-      prev?.destroy();
-      return nextBook;
-    });
-    const savedPage = Math.min(nextBook.pageCount, loadReadingProgress(nextBook.id));
-    setCurrentPage(savedPage);
-    setBookmarks(loadBookmarks(nextBook.id));
-    setZoom(1);
-    setFlipDirection(null);
-    setPrevSpread(null);
-    setSidebarOpen(false);
-    setThumbnailsOpen(false);
-    setError(null);
+  const persistProgress = useCallback((docId: string, page: number) => {
+    saveReadingProgress(docId, page);
+    updateLibraryProgress(docId, page).catch(() => {});
   }, []);
+
+  const activateBook = useCallback(
+    (nextBook: BookDocument, sourceFiles?: File[]) => {
+      setBook((prev) => {
+        prev?.destroy();
+        return nextBook;
+      });
+      const savedPage = Math.min(nextBook.pageCount, loadReadingProgress(nextBook.id));
+      setCurrentPage(savedPage);
+      setBookmarks(loadBookmarks(nextBook.id));
+      setNotes(loadNotes(nextBook.id));
+      setStrokes(loadStrokes(nextBook.id));
+      setAnnotationTool('none');
+      setZoom(1);
+      setFlipDirection(null);
+      setPrevSpread(null);
+      setSidebarOpen(false);
+      setThumbnailsOpen(false);
+      setError(null);
+
+      // Save to IndexedDB local bookshelf asynchronously with cover thumbnail
+      nextBook
+        .renderPage(1, 240)
+        .then((url) => urlToCoverDataUrl(url))
+        .catch(() => null)
+        .then((coverDataUrl) =>
+          saveLibraryEntry({
+            id: nextBook.id,
+            title: nextBook.title,
+            sourceType: nextBook.sourceType,
+            pageCount: nextBook.pageCount,
+            lastPage: savedPage,
+            coverDataUrl,
+            updatedAt: Date.now(),
+            files: sourceFiles,
+          })
+        )
+        .then(() => refreshLibrary())
+        .catch(() => {});
+    },
+    [refreshLibrary]
+  );
 
   const handleFilesSelected = useCallback(
     async (files: File[]) => {
@@ -74,7 +147,7 @@ export function App() {
       setError(null);
       try {
         const opened = await openBookFromFiles(files);
-        activateBook(opened);
+        activateBook(opened, files);
       } catch (err) {
         setError(err instanceof Error ? err.message : 'Unable to open the selected file.');
       } finally {
@@ -95,6 +168,32 @@ export function App() {
     }
   }, [activateBook]);
 
+  const handleOpenLibraryEntry = useCallback(
+    async (entry: LibraryEntry) => {
+      if (entry.sourceType === 'demo') {
+        handleLaunchDemo();
+        return;
+      }
+      if (entry.files && entry.files.length > 0) {
+        await handleFilesSelected(entry.files);
+      }
+    },
+    [handleFilesSelected, handleLaunchDemo]
+  );
+
+  const handleDeleteLibraryEntry = useCallback(
+    async (id: string) => {
+      await deleteLibraryEntry(id);
+      refreshLibrary();
+    },
+    [refreshLibrary]
+  );
+
+  const handleThemeChange = useCallback((nextTheme: ReadingTheme) => {
+    setReadingTheme(nextTheme);
+    saveReadingTheme(nextTheme);
+  }, []);
+
   const jumpToPage = useCallback(
     (target: number) => {
       if (!book) return;
@@ -102,9 +201,9 @@ export function App() {
       setFlipDirection(null);
       setPrevSpread(null);
       setCurrentPage(clamped);
-      saveReadingProgress(book.id, clamped);
+      persistProgress(book.id, clamped);
     },
-    [book]
+    [book, persistProgress]
   );
 
   const handleNext = useCallback(() => {
@@ -124,9 +223,9 @@ export function App() {
     setFlipDirection('next');
     setFlipKey((k) => k + 1);
     setCurrentPage(nextPage);
-    saveReadingProgress(book.id, nextPage);
+    persistProgress(book.id, nextPage);
     if (soundEnabled) playFlipSound('next');
-  }, [book, currentPage, viewMode, soundEnabled]);
+  }, [book, currentPage, viewMode, soundEnabled, persistProgress]);
 
   const handlePrev = useCallback(() => {
     if (!book || currentPage <= 1) return;
@@ -143,9 +242,9 @@ export function App() {
     setFlipDirection('prev');
     setFlipKey((k) => k + 1);
     setCurrentPage(prevPage);
-    saveReadingProgress(book.id, prevPage);
+    persistProgress(book.id, prevPage);
     if (soundEnabled) playFlipSound('prev');
-  }, [book, currentPage, viewMode, soundEnabled]);
+  }, [book, currentPage, viewMode, soundEnabled, persistProgress]);
 
   const handleToggleBookmark = useCallback(() => {
     if (!book) return;
@@ -172,6 +271,73 @@ export function App() {
     },
     [book]
   );
+
+  // Annotation handlers
+  const handleAddNote = useCallback(
+    (page: number, x: number, y: number, color: HighlightColor): string => {
+      const id = `note-${page}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      if (!book) return id;
+      const newNote: PageNote = { id, page, x, y, text: '', color, createdAt: Date.now() };
+      setNotes((prev) => {
+        const updated = [...prev, newNote];
+        saveNotes(book.id, updated);
+        return updated;
+      });
+      return id;
+    },
+    [book]
+  );
+
+  const handleUpdateNote = useCallback(
+    (id: string, text: string) => {
+      if (!book) return;
+      setNotes((prev) => {
+        const updated = prev.map((n) => (n.id === id ? { ...n, text } : n));
+        saveNotes(book.id, updated);
+        return updated;
+      });
+    },
+    [book]
+  );
+
+  const handleDeleteNote = useCallback(
+    (id: string) => {
+      if (!book) return;
+      setNotes((prev) => {
+        const updated = prev.filter((n) => n.id !== id);
+        saveNotes(book.id, updated);
+        return updated;
+      });
+    },
+    [book]
+  );
+
+  const handleAddStroke = useCallback(
+    (stroke: PageStroke) => {
+      if (!book) return;
+      setStrokes((prev) => {
+        const updated = [...prev, stroke];
+        saveStrokes(book.id, updated);
+        return updated;
+      });
+    },
+    [book]
+  );
+
+  const handleUndoStroke = useCallback(() => {
+    if (!book) return;
+    setStrokes((prev) => {
+      if (prev.length === 0) return prev;
+      const updated = prev.slice(0, -1);
+      saveStrokes(book.id, updated);
+      return updated;
+    });
+  }, [book]);
+
+  const handleExportNotes = useCallback(() => {
+    if (!book) return;
+    exportBookNotesMarkdown(book.title, book.pageCount, bookmarks, notes, strokes);
+  }, [book, bookmarks, notes, strokes]);
 
   const handleToggleFullscreen = useCallback(() => {
     if (!document.fullscreenElement) {
@@ -210,6 +376,7 @@ export function App() {
         e.preventDefault();
         setZoom(1);
       } else if (e.key === 'Escape') {
+        setAnnotationTool('none');
         setSidebarOpen(false);
         setThumbnailsOpen(false);
       }
@@ -219,7 +386,6 @@ export function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [book, handleNext, handlePrev, jumpToPage]);
 
-  // Allow dropping a new file directly onto an open book
   const handleReaderDrop = (e: React.DragEvent) => {
     e.preventDefault();
     const files = Array.from(e.dataTransfer.files);
@@ -232,7 +398,10 @@ export function App() {
     return (
       <div className="aether-bg h-full w-full">
         <DropPortal
+          library={library}
           onFilesSelected={handleFilesSelected}
+          onOpenLibraryEntry={handleOpenLibraryEntry}
+          onDeleteLibraryEntry={handleDeleteLibraryEntry}
           onLaunchDemo={handleLaunchDemo}
           isLoading={isLoading}
           error={error}
@@ -255,14 +424,23 @@ export function App() {
         book={book}
         currentPage={currentPage}
         viewMode={viewMode}
+        readingTheme={readingTheme}
+        annotationTool={annotationTool}
+        activeColor={activeColor}
+        canUndoStroke={strokes.length > 0}
         zoom={zoom}
         soundEnabled={soundEnabled}
         isFullscreen={isFullscreen}
         isBookmarked={isBookmarked}
+        notesCount={notes.length}
         onJumpToPage={jumpToPage}
         onNext={handleNext}
         onPrev={handlePrev}
         onToggleViewMode={setViewMode}
+        onThemeChange={handleThemeChange}
+        onAnnotationToolChange={setAnnotationTool}
+        onActiveColorChange={setActiveColor}
+        onUndoStroke={handleUndoStroke}
         onZoomChange={setZoom}
         onToggleSound={() => setSoundEnabled((s) => !s)}
         onToggleFullscreen={handleToggleFullscreen}
@@ -275,6 +453,7 @@ export function App() {
         onCloseBook={() => {
           book.destroy();
           setBook(null);
+          refreshLibrary();
         }}
       />
 
@@ -283,7 +462,12 @@ export function App() {
           book={book}
           currentPage={currentPage}
           viewMode={viewMode}
+          readingTheme={readingTheme}
           zoom={zoom}
+          annotationTool={annotationTool}
+          activeColor={activeColor}
+          notes={notes}
+          strokes={strokes}
           flipDirection={flipDirection}
           flipKey={flipKey}
           prevSpread={prevSpread}
@@ -293,6 +477,10 @@ export function App() {
             setFlipDirection(null);
             setPrevSpread(null);
           }}
+          onAddNote={handleAddNote}
+          onUpdateNote={handleUpdateNote}
+          onDeleteNote={handleDeleteNote}
+          onAddStroke={handleAddStroke}
         />
       </main>
 
@@ -302,9 +490,13 @@ export function App() {
         book={book}
         currentPage={currentPage}
         bookmarks={bookmarks}
+        notes={notes}
+        strokes={strokes}
         onTabChange={setSidebarTab}
         onSelectPage={jumpToPage}
         onRemoveBookmark={handleRemoveBookmark}
+        onDeleteNote={handleDeleteNote}
+        onExportNotes={handleExportNotes}
         onClose={() => setSidebarOpen(false)}
       />
 

@@ -1,16 +1,26 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Bookmark, ListTree, Search, Trash2, X } from 'lucide-react';
-import type { BookDocument, BookmarkItem, SearchMatch } from '../types/book';
+import { Bookmark, Download, ListTree, Search, StickyNote, Trash2, X } from 'lucide-react';
+import type {
+  BookDocument,
+  BookmarkItem,
+  PageNote,
+  PageStroke,
+  SearchMatch,
+} from '../types/book';
 
 interface SidebarDrawerProps {
   isOpen: boolean;
-  activeTab: 'outline' | 'bookmarks' | 'search';
+  activeTab: 'outline' | 'bookmarks' | 'notes' | 'search';
   book: BookDocument;
   currentPage: number;
   bookmarks: BookmarkItem[];
-  onTabChange: (tab: 'outline' | 'bookmarks' | 'search') => void;
+  notes: PageNote[];
+  strokes: PageStroke[];
+  onTabChange: (tab: 'outline' | 'bookmarks' | 'notes' | 'search') => void;
   onSelectPage: (page: number) => void;
   onRemoveBookmark: (page: number) => void;
+  onDeleteNote: (id: string) => void;
+  onExportNotes: () => void;
   onClose: () => void;
 }
 
@@ -20,9 +30,13 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
   book,
   currentPage,
   bookmarks,
+  notes,
+  strokes,
   onTabChange,
   onSelectPage,
   onRemoveBookmark,
+  onDeleteNote,
+  onExportNotes,
   onClose,
 }) => {
   const [query, setQuery] = useState('');
@@ -72,54 +86,65 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
     }
   };
 
+  const sortedNotes = [...notes].sort((a, b) => a.page - b.page || a.createdAt - b.createdAt);
+  const hasExportableContent = bookmarks.length > 0 || notes.length > 0 || strokes.length > 0;
+
   return (
     <div className="fixed inset-0 z-40 flex">
       {/* Backdrop */}
-      <div
-        onClick={onClose}
-        className="absolute inset-0 bg-black/55 backdrop-blur-xs"
-      />
+      <div onClick={onClose} className="absolute inset-0 bg-black/55 backdrop-blur-xs" />
 
       {/* Drawer Panel */}
       <aside className="glass-hud relative z-10 flex h-full w-full max-w-sm flex-col border-r border-sky-400/20 bg-[#080d18]/95">
-        <div className="flex items-center justify-between border-b border-slate-800 px-4 py-3.5">
-          <div className="flex items-center gap-1 rounded-lg bg-slate-900/90 p-1">
+        <div className="flex items-center justify-between gap-2 border-b border-slate-800 px-3.5 py-3">
+          <div className="flex items-center gap-0.5 rounded-lg bg-slate-900/90 p-1">
             <button
               type="button"
               onClick={() => onTabChange('outline')}
-              className={`flex cursor-pointer items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors duration-150 ${
+              className={`flex cursor-pointer items-center gap-1 rounded-md px-2 py-1.5 text-xs font-medium transition-colors duration-150 ${
                 activeTab === 'outline'
                   ? 'bg-sky-400/20 text-sky-300'
                   : 'text-slate-400 hover:text-slate-200'
               }`}
             >
               <ListTree className="h-3.5 w-3.5" />
-              Chapters
+              Index
             </button>
             <button
               type="button"
               onClick={() => onTabChange('bookmarks')}
-              className={`flex cursor-pointer items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors duration-150 ${
+              className={`flex cursor-pointer items-center gap-1 rounded-md px-2 py-1.5 text-xs font-medium transition-colors duration-150 ${
                 activeTab === 'bookmarks'
                   ? 'bg-sky-400/20 text-sky-300'
                   : 'text-slate-400 hover:text-slate-200'
               }`}
             >
               <Bookmark className="h-3.5 w-3.5" />
-              Saved ({bookmarks.length})
+              {bookmarks.length}
+            </button>
+            <button
+              type="button"
+              onClick={() => onTabChange('notes')}
+              className={`flex cursor-pointer items-center gap-1 rounded-md px-2 py-1.5 text-xs font-medium transition-colors duration-150 ${
+                activeTab === 'notes'
+                  ? 'bg-sky-400/20 text-sky-300'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <StickyNote className="h-3.5 w-3.5" />
+              Notes
             </button>
             {book.search && (
               <button
                 type="button"
                 onClick={() => onTabChange('search')}
-                className={`flex cursor-pointer items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors duration-150 ${
+                className={`flex cursor-pointer items-center gap-1 rounded-md px-2 py-1.5 text-xs font-medium transition-colors duration-150 ${
                   activeTab === 'search'
                     ? 'bg-sky-400/20 text-sky-300'
                     : 'text-slate-400 hover:text-slate-200'
                 }`}
               >
                 <Search className="h-3.5 w-3.5" />
-                Search
               </button>
             )}
           </div>
@@ -205,6 +230,67 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
             </div>
           )}
 
+          {activeTab === 'notes' && (
+            <div className="flex flex-col gap-3">
+              <button
+                type="button"
+                onClick={onExportNotes}
+                disabled={!hasExportableContent}
+                className="flex w-full cursor-pointer items-center justify-center gap-2 rounded-lg border border-sky-400/35 bg-sky-400/15 px-3 py-2 text-sm font-medium text-sky-200 transition-colors duration-150 hover:bg-sky-400/25 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                <Download className="h-4 w-4" />
+                Export study guide (.md)
+              </button>
+
+              {sortedNotes.length === 0 ? (
+                <p className="px-3 py-8 text-center text-sm text-slate-400">
+                  No pinned notes yet. Select the note icon in the top bar and click any page to
+                  drop a glowing note pin.
+                </p>
+              ) : (
+                <div className="space-y-2">
+                  {sortedNotes.map((note) => (
+                    <div
+                      key={note.id}
+                      className="rounded-lg border border-slate-800/80 bg-slate-900/60 p-3"
+                    >
+                      <div className="mb-1.5 flex items-center justify-between">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onSelectPage(note.page);
+                            onClose();
+                          }}
+                          className="tabular-nums cursor-pointer text-xs font-medium text-sky-300 hover:underline"
+                        >
+                          Page {note.page}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onDeleteNote(note.id)}
+                          aria-label="Delete note"
+                          className="cursor-pointer rounded p-1 text-slate-500 hover:bg-rose-500/15 hover:text-rose-300"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                      <p className="text-xs leading-relaxed text-slate-300">
+                        {note.text.trim() || '(Empty note)'}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {strokes.length > 0 && (
+                <p className="tabular-nums px-1 text-xs text-slate-400">
+                  {strokes.length} highlight {strokes.length === 1 ? 'stroke' : 'strokes'} saved
+                  across this book.
+                </p>
+              )}
+            </div>
+          )}
+
           {activeTab === 'search' && (
             <div className="flex flex-col gap-3">
               <form onSubmit={runSearch} className="flex gap-2">
@@ -234,7 +320,9 @@ export const SidebarDrawer: React.FC<SidebarDrawerProps> = ({
                   </div>
                   <div className="h-1 w-full overflow-hidden rounded-full bg-slate-800">
                     <div
-                      style={{ width: `${(progress.checked / Math.max(1, progress.total)) * 100}%` }}
+                      style={{
+                        width: `${(progress.checked / Math.max(1, progress.total)) * 100}%`,
+                      }}
                       className="h-full bg-sky-400 transition-[width] duration-150"
                     />
                   </div>

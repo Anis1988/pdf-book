@@ -1,36 +1,76 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
-import type { BookDocument, ViewMode } from '../types/book';
+import type {
+  AnnotationTool,
+  BookDocument,
+  HighlightColor,
+  PageNote,
+  PageStroke,
+  ReadingTheme,
+  ViewMode,
+} from '../types/book';
+import { PageAnnotationOverlay } from './PageAnnotationOverlay';
 
 interface BookStageProps {
   book: BookDocument;
   currentPage: number;
   viewMode: ViewMode;
+  readingTheme: ReadingTheme;
   zoom: number;
+  annotationTool: AnnotationTool;
+  activeColor: HighlightColor;
+  notes: PageNote[];
+  strokes: PageStroke[];
   flipDirection: 'next' | 'prev' | null;
   flipKey: number;
   prevSpread: { left: number | null; right: number | null } | null;
   onNext: () => void;
   onPrev: () => void;
   onFlipComplete: () => void;
+  onAddNote: (page: number, x: number, y: number, color: HighlightColor) => string;
+  onUpdateNote: (id: string, text: string) => void;
+  onDeleteNote: (id: string) => void;
+  onAddStroke: (stroke: PageStroke) => void;
 }
 
 interface PageSurfaceProps {
   book: BookDocument;
   pageNumber: number | null;
   targetWidth: number;
+  readingTheme: ReadingTheme;
   side: 'left' | 'right' | 'single';
-  onClick?: () => void;
   canTurn?: boolean;
+  annotationTool?: AnnotationTool;
+  activeColor?: HighlightColor;
+  notes?: PageNote[];
+  strokes?: PageStroke[];
+  onAddNote?: (page: number, x: number, y: number, color: HighlightColor) => string;
+  onUpdateNote?: (id: string, text: string) => void;
+  onDeleteNote?: (id: string) => void;
+  onAddStroke?: (stroke: PageStroke) => void;
 }
+
+const THEME_FILTER_CLASS: Record<ReadingTheme, string> = {
+  original: '',
+  night: 'reading-theme-night',
+  amber: 'reading-theme-amber',
+};
 
 const PageSurface: React.FC<PageSurfaceProps> = ({
   book,
   pageNumber,
   targetWidth,
+  readingTheme,
   side,
-  onClick,
   canTurn = false,
+  annotationTool = 'none',
+  activeColor = 'cyan',
+  notes = [],
+  strokes = [],
+  onAddNote,
+  onUpdateNote,
+  onDeleteNote,
+  onAddStroke,
 }) => {
   const [src, setSrc] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -74,9 +114,8 @@ const PageSurface: React.FC<PageSurfaceProps> = ({
 
   return (
     <div
-      onClick={canTurn ? onClick : undefined}
       className={`group relative flex h-full w-full select-none items-center justify-center overflow-hidden bg-[#0a0f1c] ${
-        canTurn ? 'cursor-pointer' : ''
+        canTurn && annotationTool === 'none' ? 'cursor-pointer' : ''
       }`}
     >
       {src ? (
@@ -84,7 +123,7 @@ const PageSurface: React.FC<PageSurfaceProps> = ({
           src={src}
           alt={`Page ${pageNumber}`}
           draggable={false}
-          className="h-full w-full object-contain"
+          className={`h-full w-full object-contain transition-[filter] duration-200 ${THEME_FILTER_CLASS[readingTheme]}`}
         />
       ) : (
         <div className="flex flex-col items-center gap-3 text-slate-500">
@@ -105,16 +144,27 @@ const PageSurface: React.FC<PageSurfaceProps> = ({
         <div className="spine-shadow-right pointer-events-none absolute inset-y-0 left-0 w-16" />
       )}
 
-      {/* Subtle hover cue on outer edge for 1-click flipping */}
-      {canTurn && side === 'left' && (
-        <div className="pointer-events-none absolute inset-y-0 left-0 flex w-14 items-center justify-start bg-gradient-to-r from-sky-400/12 to-transparent pl-2 opacity-0 transition-opacity duration-150 group-hover:opacity-100">
-          <ChevronLeft className="h-5 w-5 text-sky-300" />
-        </div>
+      {/* Subtle corner-curl affordance on outer bottom corners */}
+      {canTurn && annotationTool === 'none' && side === 'right' && (
+        <div className="corner-curl-hint-right pointer-events-none absolute right-0 bottom-0 h-14 w-14 opacity-0 transition-opacity duration-200 group-hover:opacity-100" />
       )}
-      {canTurn && side === 'right' && (
-        <div className="pointer-events-none absolute inset-y-0 right-0 flex w-14 items-center justify-end bg-gradient-to-l from-sky-400/12 to-transparent pr-2 opacity-0 transition-opacity duration-150 group-hover:opacity-100">
-          <ChevronRight className="h-5 w-5 text-sky-300" />
-        </div>
+      {canTurn && annotationTool === 'none' && side === 'left' && (
+        <div className="corner-curl-hint-left pointer-events-none absolute bottom-0 left-0 h-14 w-14 opacity-0 transition-opacity duration-200 group-hover:opacity-100" />
+      )}
+
+      {/* Interactive Annotations Overlay */}
+      {onAddNote && onUpdateNote && onDeleteNote && onAddStroke && (
+        <PageAnnotationOverlay
+          pageNumber={pageNumber}
+          tool={annotationTool}
+          activeColor={activeColor}
+          notes={notes}
+          strokes={strokes}
+          onAddNote={onAddNote}
+          onUpdateNote={onUpdateNote}
+          onDeleteNote={onDeleteNote}
+          onAddStroke={onAddStroke}
+        />
       )}
     </div>
   );
@@ -131,40 +181,56 @@ export function getSpreadPages(
   if (currentPage <= 1) {
     return { left: null, right: 1 };
   }
-  // Even pages on the left, odd pages on the right (standard book spread)
   const left = currentPage % 2 === 0 ? currentPage : currentPage - 1;
   const right = left + 1 <= pageCount ? left + 1 : null;
   return { left, right };
+}
+
+interface CornerCurlState {
+  direction: 'next' | 'prev';
+  /** 0 = flat, 1 = fully turned 180deg */
+  progress: number;
+  startX: number;
+  moved: boolean;
 }
 
 export const BookStage: React.FC<BookStageProps> = ({
   book,
   currentPage,
   viewMode,
+  readingTheme,
   zoom,
+  annotationTool,
+  activeColor,
+  notes,
+  strokes,
   flipDirection,
   flipKey,
   prevSpread,
   onNext,
   onPrev,
   onFlipComplete,
+  onAddNote,
+  onUpdateNote,
+  onDeleteNote,
+  onAddStroke,
 }) => {
   const stageRef = useRef<HTMLDivElement>(null);
   const [stageSize, setStageSize] = useState({ width: 1100, height: 720 });
   const [pan, setPan] = useState({ x: 0, y: 0 });
-  const dragRef = useRef<{ startX: number; startY: number; origX: number; origY: number } | null>(
+  const [curl, setCurl] = useState<CornerCurlState | null>(null);
+
+  const panDragRef = useRef<{ startX: number; startY: number; origX: number; origY: number } | null>(
     null
   );
   const touchStartX = useRef<number | null>(null);
 
-  // Reset pan when zoom returns to 1 or page changes
   useEffect(() => {
     if (zoom <= 1) {
       setPan({ x: 0, y: 0 });
     }
   }, [zoom, currentPage]);
 
-  // Measure available viewport for crisp page sizing
   useEffect(() => {
     const el = stageRef.current;
     if (!el) return;
@@ -180,7 +246,6 @@ export const BookStage: React.FC<BookStageProps> = ({
 
   const spread = getSpreadPages(currentPage, book.pageCount, viewMode);
 
-  // Compute optimal page box dimensions preserving the document's aspect ratio
   const padX = viewMode === 'spread' ? 96 : 32;
   const padY = 24;
   const availW = Math.max(240, stageSize.width - padX);
@@ -211,7 +276,6 @@ export const BookStage: React.FC<BookStageProps> = ({
 
   const renderTargetWidth = Math.round(pageW * Math.min(zoom, 2));
 
-  // Background prefetch adjacent spreads so rapid 1-click flipping has zero wait
   useEffect(() => {
     const pagesToPrefetch: number[] = [];
     const step = viewMode === 'spread' ? 2 : 1;
@@ -239,9 +303,30 @@ export const BookStage: React.FC<BookStageProps> = ({
       ? currentPage < book.pageCount
       : (spread.right ?? spread.left ?? 1) < book.pageCount;
 
-  const handlePointerDown = (e: React.PointerEvent) => {
+  // Next / Prev spread targets for live corner-curl preview
+  const nextSpreadTarget = canGoNext
+    ? getSpreadPages(
+        viewMode === 'single' ? currentPage + 1 : (spread.right ?? spread.left ?? 1) + 1,
+        book.pageCount,
+        viewMode
+      )
+    : null;
+
+  const prevSpreadTarget = canGoPrev
+    ? getSpreadPages(
+        viewMode === 'single'
+          ? Math.max(1, currentPage - 1)
+          : (spread.left ?? 1) <= 2
+          ? 1
+          : Math.max(1, (spread.left ?? 1) - 2),
+        book.pageCount,
+        viewMode
+      )
+    : null;
+
+  const handleStagePointerDown = (e: React.PointerEvent) => {
     if (zoom <= 1) return;
-    dragRef.current = {
+    panDragRef.current = {
       startX: e.clientX,
       startY: e.clientY,
       origX: pan.x,
@@ -249,25 +334,63 @@ export const BookStage: React.FC<BookStageProps> = ({
     };
   };
 
-  const handlePointerMove = (e: React.PointerEvent) => {
-    if (!dragRef.current) return;
-    setPan({
-      x: dragRef.current.origX + (e.clientX - dragRef.current.startX),
-      y: dragRef.current.origY + (e.clientY - dragRef.current.startY),
-    });
+  const handleStagePointerMove = (e: React.PointerEvent) => {
+    if (panDragRef.current) {
+      setPan({
+        x: panDragRef.current.origX + (e.clientX - panDragRef.current.startX),
+        y: panDragRef.current.origY + (e.clientY - panDragRef.current.startY),
+      });
+      return;
+    }
+
+    if (curl) {
+      const dx = e.clientX - curl.startX;
+      const dist = curl.direction === 'next' ? -dx : dx;
+      const moved = curl.moved || Math.abs(dx) > 8;
+      const rawProgress = Math.max(0, Math.min(1, dist / Math.max(180, pageW * 1.45)));
+      setCurl({ ...curl, progress: rawProgress, moved });
+    }
   };
 
-  const handlePointerUp = () => {
-    dragRef.current = null;
+  const finishCurl = () => {
+    if (!curl) return;
+    const { direction, progress, moved } = curl;
+    setCurl(null);
+
+    if (!moved) {
+      // Crisp 1-click flip
+      if (direction === 'next' && canGoNext) onNext();
+      if (direction === 'prev' && canGoPrev) onPrev();
+      return;
+    }
+
+    // Complete flip if dragged past 24% threshold
+    if (progress >= 0.24) {
+      if (direction === 'next' && canGoNext) onNext();
+      if (direction === 'prev' && canGoPrev) onPrev();
+    }
+  };
+
+  const handleStagePointerUp = () => {
+    panDragRef.current = null;
+    finishCurl();
+  };
+
+  const startPageCurl = (direction: 'next' | 'prev', e: React.PointerEvent) => {
+    if (zoom > 1 || annotationTool !== 'none') return;
+    if (direction === 'next' && !canGoNext) return;
+    if (direction === 'prev' && !canGoPrev) return;
+    e.stopPropagation();
+    setCurl({ direction, progress: 0, startX: e.clientX, moved: false });
   };
 
   const handleTouchStart = (e: React.TouchEvent) => {
-    if (zoom > 1) return;
+    if (zoom > 1 || annotationTool !== 'none') return;
     touchStartX.current = e.touches[0]?.clientX ?? null;
   };
 
   const handleTouchEnd = (e: React.TouchEvent) => {
-    if (touchStartX.current === null || zoom > 1) return;
+    if (touchStartX.current === null || zoom > 1 || annotationTool !== 'none') return;
     const endX = e.changedTouches[0]?.clientX ?? touchStartX.current;
     const delta = endX - touchStartX.current;
     touchStartX.current = null;
@@ -277,13 +400,22 @@ export const BookStage: React.FC<BookStageProps> = ({
     }
   };
 
+  const notesFor = (p: number | null) => (p ? notes.filter((n) => n.page === p) : []);
+  const strokesFor = (p: number | null) => (p ? strokes.filter((s) => s.page === p) : []);
+
+  const curlAngle = curl
+    ? curl.direction === 'next'
+      ? -curl.progress * 180
+      : curl.progress * 180
+    : 0;
+
   return (
     <div
       ref={stageRef}
-      onPointerDown={handlePointerDown}
-      onPointerMove={handlePointerMove}
-      onPointerUp={handlePointerUp}
-      onPointerCancel={handlePointerUp}
+      onPointerDown={handleStagePointerDown}
+      onPointerMove={handleStagePointerMove}
+      onPointerUp={handleStagePointerUp}
+      onPointerCancel={handleStagePointerUp}
       onTouchStart={handleTouchStart}
       onTouchEnd={handleTouchEnd}
       className={`book-perspective relative flex h-full w-full items-center justify-center overflow-hidden ${
@@ -315,7 +447,9 @@ export const BookStage: React.FC<BookStageProps> = ({
       <div
         style={{
           transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoom})`,
-          transition: dragRef.current ? 'none' : 'transform 180ms cubic-bezier(0.22, 1, 0.36, 1)',
+          transition: panDragRef.current
+            ? 'none'
+            : 'transform 180ms cubic-bezier(0.22, 1, 0.36, 1)',
         }}
         className="relative flex items-center justify-center"
       >
@@ -324,8 +458,9 @@ export const BookStage: React.FC<BookStageProps> = ({
             style={{ width: pageW * 2, height: pageH }}
             className="book-shell relative flex rounded-md bg-[#070b14]"
           >
-            {/* Left Page */}
+            {/* Left Page (reveals previous left page underneath while dragging prev) */}
             <div
+              onPointerDown={(e) => startPageCurl('prev', e)}
               style={{ width: pageW, height: pageH }}
               className={`relative overflow-hidden rounded-l-md border-r border-slate-900/80 ${
                 spread.left ? 'page-stack-left' : ''
@@ -333,19 +468,32 @@ export const BookStage: React.FC<BookStageProps> = ({
             >
               <PageSurface
                 book={book}
-                pageNumber={spread.left}
+                pageNumber={
+                  curl?.direction === 'prev' && curl.moved && prevSpreadTarget
+                    ? prevSpreadTarget.left
+                    : spread.left
+                }
                 targetWidth={renderTargetWidth}
+                readingTheme={readingTheme}
                 side="left"
                 canTurn={canGoPrev && zoom <= 1}
-                onClick={onPrev}
+                annotationTool={annotationTool}
+                activeColor={activeColor}
+                notes={notesFor(spread.left)}
+                strokes={strokesFor(spread.left)}
+                onAddNote={onAddNote}
+                onUpdateNote={onUpdateNote}
+                onDeleteNote={onDeleteNote}
+                onAddStroke={onAddStroke}
               />
             </div>
 
             {/* Center Luminous Spine Line */}
             <div className="pointer-events-none absolute inset-y-0 left-1/2 z-10 w-[2px] -translate-x-1/2 bg-gradient-to-b from-sky-400/20 via-sky-300/40 to-sky-400/20" />
 
-            {/* Right Page */}
+            {/* Right Page (reveals next right page underneath while dragging next) */}
             <div
+              onPointerDown={(e) => startPageCurl('next', e)}
               style={{ width: pageW, height: pageH }}
               className={`relative overflow-hidden rounded-r-md ${
                 spread.right ? 'page-stack-right' : ''
@@ -353,16 +501,109 @@ export const BookStage: React.FC<BookStageProps> = ({
             >
               <PageSurface
                 book={book}
-                pageNumber={spread.right}
+                pageNumber={
+                  curl?.direction === 'next' && curl.moved && nextSpreadTarget
+                    ? nextSpreadTarget.right
+                    : spread.right
+                }
                 targetWidth={renderTargetWidth}
+                readingTheme={readingTheme}
                 side="right"
                 canTurn={canGoNext && zoom <= 1}
-                onClick={onNext}
+                annotationTool={annotationTool}
+                activeColor={activeColor}
+                notes={notesFor(spread.right)}
+                strokes={strokesFor(spread.right)}
+                onAddNote={onAddNote}
+                onUpdateNote={onUpdateNote}
+                onDeleteNote={onDeleteNote}
+                onAddStroke={onAddStroke}
               />
             </div>
 
-            {/* 3D Animated Turning Leaf Overlay */}
-            {flipDirection === 'next' && prevSpread && (
+            {/* Live Interactive Corner-Curl Leaf (real-time pointer drag) */}
+            {curl && curl.moved && curl.direction === 'next' && nextSpreadTarget && (
+              <div
+                style={{
+                  width: pageW,
+                  height: pageH,
+                  left: pageW,
+                  transformOrigin: 'left center',
+                  transform: `rotateY(${curlAngle.toFixed(2)}deg)`,
+                }}
+                className="flip-leaf pointer-events-none absolute top-0 z-30"
+              >
+                <div className="flip-leaf-face absolute inset-0 overflow-hidden rounded-r-md border border-sky-400/35 bg-[#0a0f1c] shadow-2xl">
+                  <PageSurface
+                    book={book}
+                    pageNumber={spread.right}
+                    targetWidth={renderTargetWidth}
+                    readingTheme={readingTheme}
+                    side="right"
+                  />
+                  <div
+                    style={{ opacity: Math.min(0.45, curl.progress * 0.7) }}
+                    className="pointer-events-none absolute inset-0 bg-gradient-to-l from-black/60 via-transparent to-sky-400/10"
+                  />
+                </div>
+                <div className="flip-leaf-face flip-leaf-back absolute inset-0 overflow-hidden rounded-l-md border border-sky-400/35 bg-[#0a0f1c] shadow-2xl">
+                  <PageSurface
+                    book={book}
+                    pageNumber={nextSpreadTarget.left}
+                    targetWidth={renderTargetWidth}
+                    readingTheme={readingTheme}
+                    side="left"
+                  />
+                  <div
+                    style={{ opacity: Math.min(0.45, (1 - curl.progress) * 0.7) }}
+                    className="pointer-events-none absolute inset-0 bg-gradient-to-r from-black/60 via-transparent to-sky-400/10"
+                  />
+                </div>
+              </div>
+            )}
+
+            {curl && curl.moved && curl.direction === 'prev' && prevSpreadTarget && (
+              <div
+                style={{
+                  width: pageW,
+                  height: pageH,
+                  left: 0,
+                  transformOrigin: 'right center',
+                  transform: `rotateY(${curlAngle.toFixed(2)}deg)`,
+                }}
+                className="flip-leaf pointer-events-none absolute top-0 z-30"
+              >
+                <div className="flip-leaf-face absolute inset-0 overflow-hidden rounded-l-md border border-sky-400/35 bg-[#0a0f1c] shadow-2xl">
+                  <PageSurface
+                    book={book}
+                    pageNumber={spread.left}
+                    targetWidth={renderTargetWidth}
+                    readingTheme={readingTheme}
+                    side="left"
+                  />
+                  <div
+                    style={{ opacity: Math.min(0.45, curl.progress * 0.7) }}
+                    className="pointer-events-none absolute inset-0 bg-gradient-to-r from-black/60 via-transparent to-sky-400/10"
+                  />
+                </div>
+                <div className="flip-leaf-face flip-leaf-back absolute inset-0 overflow-hidden rounded-r-md border border-sky-400/35 bg-[#0a0f1c] shadow-2xl">
+                  <PageSurface
+                    book={book}
+                    pageNumber={prevSpreadTarget.right}
+                    targetWidth={renderTargetWidth}
+                    readingTheme={readingTheme}
+                    side="right"
+                  />
+                  <div
+                    style={{ opacity: Math.min(0.45, (1 - curl.progress) * 0.7) }}
+                    className="pointer-events-none absolute inset-0 bg-gradient-to-l from-black/60 via-transparent to-sky-400/10"
+                  />
+                </div>
+              </div>
+            )}
+
+            {/* Automated 3D Turning Leaf (1-Click Flip) */}
+            {!curl && flipDirection === 'next' && prevSpread && (
               <div
                 key={`next-${flipKey}`}
                 onAnimationEnd={onFlipComplete}
@@ -374,6 +615,7 @@ export const BookStage: React.FC<BookStageProps> = ({
                     book={book}
                     pageNumber={prevSpread.right}
                     targetWidth={renderTargetWidth}
+                    readingTheme={readingTheme}
                     side="right"
                   />
                 </div>
@@ -382,13 +624,14 @@ export const BookStage: React.FC<BookStageProps> = ({
                     book={book}
                     pageNumber={spread.left}
                     targetWidth={renderTargetWidth}
+                    readingTheme={readingTheme}
                     side="left"
                   />
                 </div>
               </div>
             )}
 
-            {flipDirection === 'prev' && prevSpread && (
+            {!curl && flipDirection === 'prev' && prevSpread && (
               <div
                 key={`prev-${flipKey}`}
                 onAnimationEnd={onFlipComplete}
@@ -400,6 +643,7 @@ export const BookStage: React.FC<BookStageProps> = ({
                     book={book}
                     pageNumber={prevSpread.left}
                     targetWidth={renderTargetWidth}
+                    readingTheme={readingTheme}
                     side="left"
                   />
                 </div>
@@ -408,6 +652,7 @@ export const BookStage: React.FC<BookStageProps> = ({
                     book={book}
                     pageNumber={spread.right}
                     targetWidth={renderTargetWidth}
+                    readingTheme={readingTheme}
                     side="right"
                   />
                 </div>
@@ -424,11 +669,19 @@ export const BookStage: React.FC<BookStageProps> = ({
               book={book}
               pageNumber={currentPage}
               targetWidth={renderTargetWidth}
+              readingTheme={readingTheme}
               side="single"
+              annotationTool={annotationTool}
+              activeColor={activeColor}
+              notes={notesFor(currentPage)}
+              strokes={strokesFor(currentPage)}
+              onAddNote={onAddNote}
+              onUpdateNote={onUpdateNote}
+              onDeleteNote={onDeleteNote}
+              onAddStroke={onAddStroke}
             />
 
-            {/* Single-page invisible left/right 1-click tap zones */}
-            {zoom <= 1 && (
+            {zoom <= 1 && annotationTool === 'none' && (
               <>
                 <button
                   type="button"
@@ -459,6 +712,7 @@ export const BookStage: React.FC<BookStageProps> = ({
                   book={book}
                   pageNumber={prevSpread.left}
                   targetWidth={renderTargetWidth}
+                  readingTheme={readingTheme}
                   side="single"
                 />
               </div>
