@@ -105,6 +105,8 @@ export const ControlHud: React.FC<ControlHudProps> = ({
   const [isScrubbing, setIsScrubbing] = useState(false);
   const [isEditingPage, setIsEditingPage] = useState(false);
   const [pageInput, setPageInput] = useState(String(currentPage));
+  const [fsTopVisible, setFsTopVisible] = useState(false);
+  const [fsBottomVisible, setFsBottomVisible] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -121,6 +123,44 @@ export const ControlHud: React.FC<ControlHudProps> = ({
       inputRef.current?.select();
     }
   }, [isEditingPage]);
+
+  // In fullscreen, reveal top or bottom bar when mouse moves all the way to the top or bottom edge
+  useEffect(() => {
+    if (!isFullscreen) {
+      setFsTopVisible(false);
+      setFsBottomVisible(false);
+      return;
+    }
+
+    const onMouseMove = (e: MouseEvent) => {
+      const y = e.clientY;
+      const h = window.innerHeight;
+
+      setFsTopVisible((prev) => {
+        if (y <= 56) return true;
+        if (prev && y <= 112) return true;
+        return false;
+      });
+
+      setFsBottomVisible((prev) => {
+        if (y >= h - 56) return true;
+        if (prev && y >= h - 112) return true;
+        return false;
+      });
+    };
+
+    const onMouseLeave = () => {
+      setFsTopVisible(false);
+      setFsBottomVisible(false);
+    };
+
+    window.addEventListener('mousemove', onMouseMove, { passive: true });
+    document.addEventListener('mouseleave', onMouseLeave);
+    return () => {
+      window.removeEventListener('mousemove', onMouseMove);
+      document.removeEventListener('mouseleave', onMouseLeave);
+    };
+  }, [isFullscreen]);
 
   const progressPct =
     book.pageCount > 1 ? ((scrubValue - 1) / (book.pageCount - 1)) * 100 : 100;
@@ -140,27 +180,37 @@ export const ControlHud: React.FC<ControlHudProps> = ({
     onThemeChange(next);
   };
 
-  // True maximum fullscreen: hide all toolbars & buttons except a tiny subtle corner exit icon
-  if (isFullscreen) {
-    return (
-      <button
-        type="button"
-        onClick={onToggleFullscreen}
-        aria-label="Exit fullscreen"
-        title="Exit fullscreen (Esc)"
-        className="glass-hud fixed top-[max(0.65rem,env(safe-area-inset-top))] right-3 z-40 flex h-9 w-9 cursor-pointer items-center justify-center rounded-full text-slate-300 opacity-35 transition-opacity duration-200 hover:text-sky-300 hover:opacity-100 focus:opacity-100"
-      >
-        <Minimize2 className="h-4 w-4" />
-      </button>
-    );
-  }
+  const showTopBar = !isFullscreen || fsTopVisible || annotationTool !== 'none';
+  const showBottomBar = !isFullscreen || fsBottomVisible || isScrubbing || isEditingPage;
 
   return (
     <>
+      {/* Subtle touch-friendly corner exit icon when fullscreen bars are hidden */}
+      {isFullscreen && !showTopBar && (
+        <button
+          type="button"
+          onClick={onToggleFullscreen}
+          aria-label="Exit fullscreen"
+          title="Exit fullscreen (Esc)"
+          className="glass-hud fixed top-[max(0.65rem,env(safe-area-inset-top))] right-3 z-40 flex h-9 w-9 cursor-pointer items-center justify-center rounded-full text-slate-300 opacity-25 transition-opacity duration-200 hover:text-sky-300 hover:opacity-100 focus:opacity-100"
+        >
+          <Minimize2 className="h-4 w-4" />
+        </button>
+      )}
+
       {/* Top Floating Bar */}
-      <header className="pointer-events-none fixed top-0 left-0 right-0 z-30 flex flex-col gap-2 px-2.5 pt-[max(0.6rem,env(safe-area-inset-top))] pb-2 sm:px-6 sm:py-3">
+      <header
+        aria-hidden={!showTopBar}
+        className={`pointer-events-none fixed top-0 left-0 right-0 z-30 flex flex-col gap-2 px-2.5 pt-[max(0.6rem,env(safe-area-inset-top))] pb-2 transition-[opacity,transform] duration-200 ease-out sm:px-6 sm:py-3 ${
+          showTopBar ? 'translate-y-0 opacity-100' : '-translate-y-4 opacity-0'
+        }`}
+      >
         <div className="flex items-center justify-between gap-2 sm:gap-3">
-          <div className="glass-hud pointer-events-auto flex min-w-0 items-center gap-1.5 rounded-xl px-2 py-1.5 sm:gap-2 sm:px-2.5">
+          <div
+            className={`glass-hud flex min-w-0 items-center gap-1.5 rounded-xl px-2 py-1.5 sm:gap-2 sm:px-2.5 ${
+              showTopBar ? 'pointer-events-auto' : 'pointer-events-none'
+            }`}
+          >
             <button
               type="button"
               onClick={onCloseBook}
@@ -200,7 +250,11 @@ export const ControlHud: React.FC<ControlHudProps> = ({
             )}
           </div>
 
-          <div className="glass-hud pointer-events-auto flex shrink-0 items-center gap-0.5 rounded-xl px-1.5 py-1.5 sm:gap-1 sm:px-2">
+          <div
+            className={`glass-hud flex shrink-0 items-center gap-0.5 rounded-xl px-1.5 py-1.5 sm:gap-1 sm:px-2 ${
+              showTopBar ? 'pointer-events-auto' : 'pointer-events-none'
+            }`}
+          >
             <button
               type="button"
               onClick={() => onOpenSidebar('outline')}
@@ -381,10 +435,10 @@ export const ControlHud: React.FC<ControlHudProps> = ({
             <button
               type="button"
               onClick={onToggleFullscreen}
-              title="Fullscreen reading (hides all controls)"
+              title={isFullscreen ? 'Exit fullscreen (Esc)' : 'Fullscreen reading'}
               className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-slate-300 transition-colors duration-150 hover:bg-white/8 hover:text-sky-300"
             >
-              <Maximize2 className="h-4 w-4" />
+              {isFullscreen ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
             </button>
 
             <button
@@ -457,8 +511,17 @@ export const ControlHud: React.FC<ControlHudProps> = ({
       </header>
 
       {/* Bottom Floating Quantum Scrubber Dock */}
-      <footer className="pointer-events-none fixed bottom-0 left-0 right-0 z-30 flex justify-center px-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-4 sm:pb-4">
-        <div className="glass-hud pointer-events-auto flex w-full max-w-3xl items-center gap-2 rounded-2xl px-3 py-2 sm:gap-3 sm:px-4 sm:py-2.5">
+      <footer
+        aria-hidden={!showBottomBar}
+        className={`pointer-events-none fixed bottom-0 left-0 right-0 z-30 flex justify-center px-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] transition-[opacity,transform] duration-200 ease-out sm:px-4 sm:pb-4 ${
+          showBottomBar ? 'translate-y-0 opacity-100' : 'translate-y-4 opacity-0'
+        }`}
+      >
+        <div
+          className={`glass-hud flex w-full max-w-3xl items-center gap-2 rounded-2xl px-3 py-2 sm:gap-3 sm:px-4 sm:py-2.5 ${
+            showBottomBar ? 'pointer-events-auto' : 'pointer-events-none'
+          }`}
+        >
           <div className="flex items-center gap-0.5 sm:gap-1">
             <button
               type="button"
