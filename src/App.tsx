@@ -876,9 +876,6 @@ export function App() {
           }}
           onZoomChange={handleZoomChange}
           onClearSearchHighlight={() => setSearchHighlightQuery('')}
-          onDisableTextSelect={() =>
-            handleDisplaySettingsChange({ ...displaySettings, textSelectMode: false })
-          }
           onUnpinPage={() => setPinnedPage(null)}
           onAddNote={handleAddNote}
           onUpdateNote={handleUpdateNote}
@@ -891,7 +888,6 @@ export function App() {
         isOpen={displaySettingsOpen}
         settings={displaySettings}
         canTrimMargins={Boolean(book.getPageCropBounds)}
-        canSelectText={Boolean(book.getPageTextSpans)}
         onChange={handleDisplaySettingsChange}
         onReset={handleResetDisplaySettings}
         onClose={() => setDisplaySettingsOpen(false)}

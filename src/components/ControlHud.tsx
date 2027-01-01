@@ -202,7 +202,6 @@ export const ControlHud: React.FC<ControlHudProps> = ({
   const hasActiveDisplayMod =
     displaySettings.trimMargins ||
     displaySettings.readingRuler ||
-    displaySettings.textSelectMode ||
     displaySettings.contrast !== 100 ||
     displaySettings.brightness !== 100;
 
@@ -357,11 +356,11 @@ export const ControlHud: React.FC<ControlHudProps> = ({
               </button>
             )}
 
-            {/* Readability & Display Settings (Margin Crop, Text Layer, Contrast, Focus Ruler) */}
+            {/* Readability & Display Settings (Margin Crop, Contrast, Brightness, Focus Ruler) */}
             <button
               type="button"
               onClick={onToggleDisplaySettings}
-              title="Readability settings (Trim margins, Selectable text, Contrast, Focus ruler)"
+              title="Readability settings (Trim margins, Contrast, Brightness, Focus ruler)"
               className={`flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg transition-colors duration-150 ${
                 displaySettingsOpen || hasActiveDisplayMod
                   ? 'bg-sky-400/25 text-sky-300'

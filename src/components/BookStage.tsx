@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ChevronLeft, ChevronRight, Move, Pin, Search, Type, X } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Move, Pin, Search, X } from 'lucide-react';
 import type {
   AnnotationTool,
   BookDocument,
@@ -37,7 +37,6 @@ interface BookStageProps {
   onFlipComplete: () => void;
   onZoomChange: (nextZoom: number) => void;
   onClearSearchHighlight: () => void;
-  onDisableTextSelect: () => void;
   onUnpinPage: () => void;
   onAddNote: (page: number, x: number, y: number, color: HighlightColor) => string;
   onUpdateNote: (id: string, text: string) => void;
@@ -95,6 +94,19 @@ function buildCropTransform(bounds: PageCropBounds | null): string | undefined {
   return `scale(${scale.toFixed(3)}) translate(${shiftX.toFixed(2)}%, ${shiftY.toFixed(2)}%)`;
 }
 
+let measureCtx: CanvasRenderingContext2D | null = null;
+function computeSpanScaleX(str: string, fontSizePx: number, targetWidthPx: number): number {
+  if (!str || targetWidthPx <= 0 || fontSizePx <= 0 || typeof document === 'undefined') return 1;
+  if (!measureCtx) {
+    measureCtx = document.createElement('canvas').getContext('2d');
+  }
+  if (!measureCtx) return 1;
+  measureCtx.font = `${fontSizePx}px sans-serif`;
+  const measured = measureCtx.measureText(str).width;
+  if (!measured || measured <= 0) return 1;
+  return Math.max(0.5, Math.min(2.2, targetWidthPx / measured));
+}
+
 const PageSurface: React.FC<PageSurfaceProps> = ({
   book,
   pageNumber,
@@ -113,11 +125,26 @@ const PageSurface: React.FC<PageSurfaceProps> = ({
   onDeleteNote,
   onAddStroke,
 }) => {
+  const surfaceRef = useRef<HTMLDivElement>(null);
+  const [surfaceSize, setSurfaceSize] = useState({ width: 520, height: 720 });
   const [src, setSrc] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [highlightRects, setHighlightRects] = useState<SearchHighlightRect[]>([]);
   const [textSpans, setTextSpans] = useState<PageTextSpan[]>([]);
   const [cropBounds, setCropBounds] = useState<PageCropBounds | null>(null);
+
+  useEffect(() => {
+    const el = surfaceRef.current;
+    if (!el) return;
+    const ro = new ResizeObserver((entries) => {
+      const rect = entries[0]?.contentRect;
+      if (rect && rect.width > 0 && rect.height > 0) {
+        setSurfaceSize({ width: rect.width, height: rect.height });
+      }
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
 
   useEffect(() => {
     if (!pageNumber || pageNumber < 1 || pageNumber > book.pageCount) {
@@ -175,14 +202,9 @@ const PageSurface: React.FC<PageSurfaceProps> = ({
     };
   }, [book, pageNumber, searchHighlightQuery]);
 
-  // Selectable PDF text layer spans
+  // Always-on selectable PDF text layer spans (active whenever not drawing annotations)
   useEffect(() => {
-    if (
-      !displaySettings.textSelectMode ||
-      annotationTool !== 'none' ||
-      !pageNumber ||
-      !book.getPageTextSpans
-    ) {
+    if (annotationTool !== 'none' || !pageNumber || !book.getPageTextSpans) {
       setTextSpans([]);
       return;
     }
@@ -204,7 +226,7 @@ const PageSurface: React.FC<PageSurfaceProps> = ({
     return () => {
       controller.abort();
     };
-  }, [book, pageNumber, displaySettings.textSelectMode, annotationTool]);
+  }, [book, pageNumber, annotationTool]);
 
   // Smart Margin Auto-Crop bounds
   useEffect(() => {
@@ -242,13 +264,14 @@ const PageSurface: React.FC<PageSurfaceProps> = ({
 
   const pageFilter = buildPageFilter(readingTheme, displaySettings);
   const cropTransform = displaySettings.trimMargins ? buildCropTransform(cropBounds) : undefined;
-  const textSelectable = displaySettings.textSelectMode && annotationTool === 'none';
+  const hasTextLayer = annotationTool === 'none' && textSpans.length > 0;
 
   return (
     <div
+      ref={surfaceRef}
       className={`group relative flex h-full w-full items-center justify-center overflow-hidden bg-[#0a0f1c] ${
-        textSelectable ? 'select-text' : 'select-none'
-      } ${canTurn && annotationTool === 'none' && !textSelectable ? 'cursor-pointer' : ''}`}
+        hasTextLayer ? 'select-text' : 'select-none'
+      } ${canTurn && annotationTool === 'none' ? 'cursor-pointer' : ''}`}
     >
       {/* Inner wrapper applies Smart Margin Auto-Crop uniformly to image, highlights & text layer */}
       <div
@@ -291,28 +314,34 @@ const PageSurface: React.FC<PageSurfaceProps> = ({
           </div>
         )}
 
-        {/* Transparent Selectable PDF Text Layer (drag to copy any quote directly) */}
-        {textSelectable && textSpans.length > 0 && (
-          <div
-            onPointerDown={(e) => e.stopPropagation()}
-            className="absolute inset-0 z-20 select-text overflow-hidden"
-          >
-            {textSpans.map((span, idx) => (
-              <span
-                key={idx}
-                style={{
-                  left: `${span.x * 100}%`,
-                  top: `${span.y * 100}%`,
-                  width: `${span.w * 100}%`,
-                  height: `${span.h * 100}%`,
-                  fontSize: `${Math.max(8, span.h * 720)}px`,
-                  lineHeight: 1,
-                }}
-                className="absolute cursor-text whitespace-pre text-transparent selection:bg-sky-400/35 selection:text-transparent"
-              >
-                {span.str}
-              </span>
-            ))}
+        {/* Always-On Transparent Selectable PDF Text Layer (hold left-click & drag naturally) */}
+        {hasTextLayer && (
+          <div className="pdf-text-layer pointer-events-none absolute inset-0 z-20 overflow-hidden">
+            {textSpans.map((span, idx) => {
+              const fontSizePx = Math.max(6, span.h * surfaceSize.height * 0.88);
+              const targetWidthPx = span.w * surfaceSize.width;
+              const scaleX = computeSpanScaleX(span.str, fontSizePx, targetWidthPx);
+              return (
+                <span
+                  key={idx}
+                  onPointerDown={(e) => {
+                    if (e.pointerType !== 'touch') e.stopPropagation();
+                  }}
+                  style={{
+                    left: `${span.x * 100}%`,
+                    top: `${span.y * 100}%`,
+                    height: `${span.h * 100}%`,
+                    fontSize: `${fontSizePx.toFixed(2)}px`,
+                    lineHeight: 1,
+                    transformOrigin: 'left top',
+                    transform: `scaleX(${scaleX.toFixed(3)})`,
+                  }}
+                  className="pointer-events-auto absolute cursor-text whitespace-pre"
+                >
+                  {span.str}
+                </span>
+              );
+            })}
           </div>
         )}
       </div>
@@ -330,10 +359,10 @@ const PageSurface: React.FC<PageSurfaceProps> = ({
       )}
 
       {/* Subtle corner-curl affordance on outer bottom corners */}
-      {canTurn && annotationTool === 'none' && !textSelectable && side === 'right' && (
+      {canTurn && annotationTool === 'none' && side === 'right' && (
         <div className="corner-curl-hint-right pointer-events-none absolute right-0 bottom-0 z-10 h-14 w-14 opacity-0 transition-opacity duration-200 group-hover:opacity-100" />
       )}
-      {canTurn && annotationTool === 'none' && !textSelectable && side === 'left' && (
+      {canTurn && annotationTool === 'none' && side === 'left' && (
         <div className="corner-curl-hint-left pointer-events-none absolute bottom-0 left-0 z-10 h-14 w-14 opacity-0 transition-opacity duration-200 group-hover:opacity-100" />
       )}
 
@@ -401,7 +430,6 @@ export const BookStage: React.FC<BookStageProps> = ({
   onFlipComplete,
   onZoomChange,
   onClearSearchHighlight,
-  onDisableTextSelect,
   onUnpinPage,
   onAddNote,
   onUpdateNote,
@@ -451,7 +479,6 @@ export const BookStage: React.FC<BookStageProps> = ({
 
   const isSplitPinned = pinnedPage !== null;
   const effectiveTwoPane = isSplitPinned || viewMode === 'spread';
-  const textSelectActive = displaySettings.textSelectMode && annotationTool === 'none';
 
   // Debounce high-res re-rendering slightly while zooming so pinch/wheel zoom stays fluid
   useEffect(() => {
@@ -645,7 +672,7 @@ export const BookStage: React.FC<BookStageProps> = ({
       Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY);
 
     const onTouchStart = (e: TouchEvent) => {
-      if (annotationTool !== 'none' || textSelectActive) return;
+      if (annotationTool !== 'none') return;
       const target = e.target as HTMLElement | null;
       if (target?.closest('button, textarea, input')) return;
 
@@ -799,7 +826,6 @@ export const BookStage: React.FC<BookStageProps> = ({
   }, [
     zoom,
     annotationTool,
-    textSelectActive,
     displaySettings.readingRuler,
     canGoNext,
     canGoPrev,
@@ -812,7 +838,7 @@ export const BookStage: React.FC<BookStageProps> = ({
 
   const handleStagePointerDown = (e: React.PointerEvent) => {
     if (e.pointerType === 'touch') return;
-    if (zoom <= 1 || annotationTool !== 'none' || textSelectActive) return;
+    if (zoom <= 1 || annotationTool !== 'none') return;
     if ((e.target as HTMLElement).closest('button, textarea, input')) return;
 
     e.preventDefault();
@@ -883,14 +909,14 @@ export const BookStage: React.FC<BookStageProps> = ({
   };
 
   const handleDoubleClick = (e: React.MouseEvent) => {
-    if (annotationTool !== 'none' || textSelectActive) return;
-    if ((e.target as HTMLElement).closest('button, textarea, input')) return;
+    if (annotationTool !== 'none') return;
+    if ((e.target as HTMLElement).closest('button, textarea, input, .pdf-text-layer')) return;
     onZoomChange(zoom > 1 ? 1 : 2);
   };
 
   const startPageCurl = (direction: 'next' | 'prev', e: React.PointerEvent) => {
     if (e.pointerType === 'touch') return;
-    if (zoom > 1 || annotationTool !== 'none' || textSelectActive || isSplitPinned) return;
+    if (zoom > 1 || annotationTool !== 'none' || isSplitPinned) return;
     if (direction === 'next' && !canGoNext) return;
     if (direction === 'prev' && !canGoPrev) return;
     e.stopPropagation();
@@ -914,10 +940,8 @@ export const BookStage: React.FC<BookStageProps> = ({
       onPointerUp={handleStagePointerUp}
       onPointerCancel={handleStagePointerUp}
       onDoubleClick={handleDoubleClick}
-      className={`book-perspective relative flex h-full w-full items-center justify-center overflow-hidden ${
-        textSelectActive ? 'touch-auto' : 'touch-none'
-      } ${
-        zoom > 1 && annotationTool === 'none' && !textSelectActive
+      className={`book-perspective relative flex h-full w-full items-center justify-center overflow-hidden touch-none ${
+        zoom > 1 && annotationTool === 'none'
           ? isPanning
             ? 'cursor-grabbing'
             : 'cursor-grab'
@@ -942,25 +966,9 @@ export const BookStage: React.FC<BookStageProps> = ({
         </div>
       )}
 
-      {/* Text Select Mode Active Pill */}
-      {!searchHighlightQuery && textSelectActive && (
-        <div className="glass-hud absolute top-3 left-1/2 z-30 flex -translate-x-1/2 items-center gap-2 rounded-full border border-sky-400/40 bg-slate-950/85 px-3 py-1 text-xs text-sky-200">
-          <Type className="h-3.5 w-3.5 text-sky-300" />
-          <span>Select text to copy</span>
-          <button
-            type="button"
-            onClick={onDisableTextSelect}
-            className="ml-1 cursor-pointer rounded-full bg-sky-400/20 px-2 py-0.5 text-[11px] font-medium text-sky-200 hover:bg-sky-400/30"
-          >
-            Done
-          </button>
-        </div>
-      )}
-
       {/* Subtle Pan Hint Pill when zoomed in */}
       {!isFullscreen &&
         !searchHighlightQuery &&
-        !textSelectActive &&
         zoom > 1 &&
         annotationTool === 'none' && (
           <div className="glass-hud pointer-events-none absolute top-3 left-1/2 z-30 hidden -translate-x-1/2 items-center gap-2 rounded-full border border-sky-400/30 px-3 py-1 text-xs text-sky-200 sm:flex">
@@ -1333,7 +1341,7 @@ export const BookStage: React.FC<BookStageProps> = ({
               onAddStroke={onAddStroke}
             />
 
-            {zoom <= 1 && annotationTool === 'none' && !textSelectActive && (
+            {zoom <= 1 && annotationTool === 'none' && (
               <>
                 <button
                   type="button"

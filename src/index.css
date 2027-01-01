@@ -312,3 +312,21 @@ input[type='range'].quantum-scrubber::-moz-range-thumb {
     animation-duration: 1ms !important;
   }
 }
+
+/* Always-on PDF text selection layer: crisp readable highlight with zero double-vision ghost text */
+.pdf-text-layer {
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.pdf-text-layer span {
+  color: transparent !important;
+  -webkit-text-fill-color: transparent !important;
+}
+
+.pdf-text-layer span::selection,
+.pdf-text-layer::selection {
+  color: transparent !important;
+  -webkit-text-fill-color: transparent !important;
+  background: rgba(56, 189, 248, 0.34) !important;
+}

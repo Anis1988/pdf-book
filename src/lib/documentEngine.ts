@@ -327,11 +327,11 @@ async function createPdfBook(file: File): Promise<BookDocument> {
         const spanWidth = Math.abs(rawItem.width) || fontHeight * rawItem.str.length * 0.52;
 
         const rawX = tx[4];
-        const rawY = tx[5] - fontHeight * 0.88;
+        const rawY = tx[5] - fontHeight * 0.8;
         const x = Math.max(0, Math.min(1, rawX / viewport.width));
         const y = Math.max(0, Math.min(1, rawY / viewport.height));
         const w = Math.max(0.004, Math.min(1 - x, spanWidth / viewport.width));
-        const h = Math.max(0.008, Math.min(1 - y, (fontHeight * 1.15) / viewport.height));
+        const h = Math.max(0.008, Math.min(1 - y, (fontHeight * 1.08) / viewport.height));
 
         result.push({ str: rawItem.str, x, y, w, h });
       }

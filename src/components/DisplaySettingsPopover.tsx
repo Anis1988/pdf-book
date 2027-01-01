@@ -1,19 +1,11 @@
 import React from 'react';
-import {
-  Crop,
-  RotateCcw,
-  ScanLine,
-  SunMedium,
-  Type,
-  X,
-} from 'lucide-react';
+import { Crop, RotateCcw, ScanLine, SunMedium, X } from 'lucide-react';
 import type { ReaderDisplaySettings } from '../types/book';
 
 interface DisplaySettingsPopoverProps {
   isOpen: boolean;
   settings: ReaderDisplaySettings;
   canTrimMargins: boolean;
-  canSelectText: boolean;
   onChange: (next: ReaderDisplaySettings) => void;
   onReset: () => void;
   onClose: () => void;
@@ -23,7 +15,6 @@ export const DisplaySettingsPopover: React.FC<DisplaySettingsPopoverProps> = ({
   isOpen,
   settings,
   canTrimMargins,
-  canSelectText,
   onChange,
   onReset,
   onClose,
@@ -38,8 +29,7 @@ export const DisplaySettingsPopover: React.FC<DisplaySettingsPopoverProps> = ({
     settings.contrast !== 100 ||
     settings.brightness !== 100 ||
     settings.trimMargins ||
-    settings.readingRuler ||
-    settings.textSelectMode;
+    settings.readingRuler;
 
   return (
     <div className="fixed inset-0 z-40" onClick={onClose}>
@@ -107,39 +97,6 @@ export const DisplaySettingsPopover: React.FC<DisplaySettingsPopoverProps> = ({
                 <span
                   className={`block h-4 w-4 rounded-full bg-slate-950 transition-transform duration-150 ${
                     settings.trimMargins ? 'translate-x-4' : 'translate-x-0'
-                  }`}
-                />
-              </span>
-            </button>
-          )}
-
-          {canSelectText && (
-            <button
-              type="button"
-              onClick={() => update({ textSelectMode: !settings.textSelectMode })}
-              className={`flex w-full cursor-pointer items-center justify-between rounded-xl border px-3 py-2.5 text-left transition-colors duration-150 ${
-                settings.textSelectMode
-                  ? 'border-sky-400/45 bg-sky-400/12 text-sky-100'
-                  : 'border-slate-800 bg-slate-900/60 text-slate-300 hover:border-slate-700'
-              }`}
-            >
-              <div className="flex items-center gap-2.5">
-                <Type className="h-4 w-4 shrink-0 text-sky-400" />
-                <div>
-                  <div className="text-xs font-medium">Selectable Text Layer</div>
-                  <div className="text-[11px] text-slate-400">
-                    Highlight &amp; copy text from PDF
-                  </div>
-                </div>
-              </div>
-              <span
-                className={`h-5 w-9 shrink-0 rounded-full p-0.5 transition-colors duration-150 ${
-                  settings.textSelectMode ? 'bg-sky-400' : 'bg-slate-700'
-                }`}
-              >
-                <span
-                  className={`block h-4 w-4 rounded-full bg-slate-950 transition-transform duration-150 ${
-                    settings.textSelectMode ? 'translate-x-4' : 'translate-x-0'
                   }`}
                 />
               </span>

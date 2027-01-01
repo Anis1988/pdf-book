@@ -19,7 +19,6 @@ export const DEFAULT_DISPLAY_SETTINGS: ReaderDisplaySettings = {
   brightness: 100,
   trimMargins: false,
   readingRuler: false,
-  textSelectMode: false,
 };
 
 export function loadDisplaySettings(): ReaderDisplaySettings {
@@ -40,7 +39,6 @@ export function loadDisplaySettings(): ReaderDisplaySettings {
           : 100,
       trimMargins: Boolean(parsed.trimMargins),
       readingRuler: Boolean(parsed.readingRuler),
-      textSelectMode: Boolean(parsed.textSelectMode),
     };
   } catch {
     return { ...DEFAULT_DISPLAY_SETTINGS };

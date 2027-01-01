@@ -74,7 +74,6 @@ export interface ReaderDisplaySettings {
   brightness: number;
   trimMargins: boolean;
   readingRuler: boolean;
-  textSelectMode: boolean;
 }
 
 export interface LibraryEntry {
