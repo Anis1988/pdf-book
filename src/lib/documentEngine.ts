@@ -3,6 +3,8 @@ import * as pdfjsLib from 'pdfjs-dist';
 import type {
   BookDocument,
   OutlineItem,
+  PageCropBounds,
+  PageTextSpan,
   SearchHighlightRect,
   SearchMatch,
 } from '../types/book';
@@ -302,6 +304,140 @@ async function createPdfBook(file: File): Promise<BookDocument> {
     }
   };
 
+  const cropCache = new Map<number, PageCropBounds | null>();
+
+  const getPageTextSpans = async (
+    pageNumber: number,
+    signal?: AbortSignal
+  ): Promise<PageTextSpan[]> => {
+    const safePage = Math.max(1, Math.min(pageCount, pageNumber));
+    if (signal?.aborted) return [];
+    const page = await pdf.getPage(safePage);
+    try {
+      if (signal?.aborted) return [];
+      const viewport = page.getViewport({ scale: 1 });
+      const textContent = await page.getTextContent();
+      if (signal?.aborted) return [];
+
+      const result: PageTextSpan[] = [];
+      for (const rawItem of textContent.items) {
+        if (!('str' in rawItem) || !rawItem.str) continue;
+        const tx = pdfjsLib.Util.transform(viewport.transform, rawItem.transform);
+        const fontHeight = Math.hypot(tx[2], tx[3]) || Math.abs(rawItem.height) || 12;
+        const spanWidth = Math.abs(rawItem.width) || fontHeight * rawItem.str.length * 0.52;
+
+        const rawX = tx[4];
+        const rawY = tx[5] - fontHeight * 0.88;
+        const x = Math.max(0, Math.min(1, rawX / viewport.width));
+        const y = Math.max(0, Math.min(1, rawY / viewport.height));
+        const w = Math.max(0.004, Math.min(1 - x, spanWidth / viewport.width));
+        const h = Math.max(0.008, Math.min(1 - y, (fontHeight * 1.15) / viewport.height));
+
+        result.push({ str: rawItem.str, x, y, w, h });
+      }
+      return result;
+    } finally {
+      page.cleanup();
+    }
+  };
+
+  const getPageText = async (
+    pageNumber: number,
+    signal?: AbortSignal
+  ): Promise<string> => {
+    const safePage = Math.max(1, Math.min(pageCount, pageNumber));
+    if (signal?.aborted) return '';
+    const page = await pdf.getPage(safePage);
+    try {
+      if (signal?.aborted) return '';
+      const textContent = await page.getTextContent();
+      return textContent.items
+        .map((item) => ('str' in item ? item.str : ''))
+        .join(' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+    } finally {
+      page.cleanup();
+    }
+  };
+
+  const getPageCropBounds = async (
+    pageNumber: number,
+    signal?: AbortSignal
+  ): Promise<PageCropBounds | null> => {
+    const safePage = Math.max(1, Math.min(pageCount, pageNumber));
+    if (cropCache.has(safePage)) {
+      return cropCache.get(safePage) ?? null;
+    }
+    if (signal?.aborted) return null;
+
+    const page = await pdf.getPage(safePage);
+    try {
+      if (signal?.aborted) return null;
+      const baseVp = page.getViewport({ scale: 1 });
+      const scanW = 220;
+      const scale = scanW / baseVp.width;
+      const vp = page.getViewport({ scale });
+
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.floor(vp.width));
+      canvas.height = Math.max(1, Math.floor(vp.height));
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      if (!ctx) return null;
+
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      await page.render({ canvasContext: ctx, viewport: vp }).promise;
+      if (signal?.aborted) return null;
+
+      const { data, width, height } = ctx.getImageData(0, 0, canvas.width, canvas.height);
+      let minX = width;
+      let minY = height;
+      let maxX = 0;
+      let maxY = 0;
+      let found = false;
+
+      // Scan pixels for non-white content (works for both vector text & scanned PDFs)
+      for (let y = 0; y < height; y++) {
+        const rowOffset = y * width * 4;
+        for (let x = 0; x < width; x++) {
+          const i = rowOffset + x * 4;
+          if (data[i] < 242 || data[i + 1] < 242 || data[i + 2] < 242) {
+            if (x < minX) minX = x;
+            if (x > maxX) maxX = x;
+            if (y < minY) minY = y;
+            if (y > maxY) maxY = y;
+            found = true;
+          }
+        }
+      }
+
+      if (!found || maxX - minX < width * 0.15 || maxY - minY < height * 0.1) {
+        cropCache.set(safePage, null);
+        return null;
+      }
+
+      const pad = 0.024;
+      const left = Math.max(0, minX / width - pad);
+      const top = Math.max(0, minY / height - pad);
+      const right = Math.min(1, (maxX + 1) / width + pad);
+      const bottom = Math.min(1, (maxY + 1) / height + pad);
+
+      // Skip cropping if page is already near edge-to-edge
+      if (right - left > 0.94 && bottom - top > 0.94) {
+        cropCache.set(safePage, null);
+        return null;
+      }
+
+      const bounds: PageCropBounds = { left, top, right, bottom };
+      cropCache.set(safePage, bounds);
+      return bounds;
+    } finally {
+      page.cleanup();
+    }
+  };
+
   return {
     id: fingerprintFile(file.name, file.size, String(pageCount)),
     title: file.name.replace(/\.pdf$/i, ''),
@@ -312,9 +448,13 @@ async function createPdfBook(file: File): Promise<BookDocument> {
     renderPage,
     search,
     getSearchHighlights,
+    getPageTextSpans,
+    getPageText,
+    getPageCropBounds,
     destroy: () => {
       mainCache.clear();
       thumbCache.clear();
+      cropCache.clear();
       pdf.destroy().catch(() => {});
       URL.revokeObjectURL(objectUrl);
     },

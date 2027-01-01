@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  AudioLines,
   Bookmark,
   BookOpen,
   ChevronLeft,
@@ -13,7 +14,10 @@ import {
   Minimize2,
   Moon,
   PanelLeft,
+  Pin,
+  PinOff,
   Search,
+  SlidersHorizontal,
   Square,
   StickyNote,
   Sun,
@@ -28,6 +32,7 @@ import type {
   AnnotationTool,
   BookDocument,
   HighlightColor,
+  ReaderDisplaySettings,
   ReadingTheme,
   ViewMode,
 } from '../types/book';
@@ -37,6 +42,10 @@ interface ControlHudProps {
   currentPage: number;
   viewMode: ViewMode;
   readingTheme: ReadingTheme;
+  displaySettings: ReaderDisplaySettings;
+  pinnedPage: number | null;
+  readAloudOpen: boolean;
+  displaySettingsOpen: boolean;
   annotationTool: AnnotationTool;
   activeColor: HighlightColor;
   canUndoStroke: boolean;
@@ -51,6 +60,9 @@ interface ControlHudProps {
   onPrev: () => void;
   onToggleViewMode: (mode: ViewMode) => void;
   onThemeChange: (theme: ReadingTheme) => void;
+  onToggleDisplaySettings: () => void;
+  onTogglePinPage: () => void;
+  onToggleReadAloud: () => void;
   onAnnotationToolChange: (tool: AnnotationTool) => void;
   onActiveColorChange: (color: HighlightColor) => void;
   onUndoStroke: () => void;
@@ -76,6 +88,10 @@ export const ControlHud: React.FC<ControlHudProps> = ({
   currentPage,
   viewMode,
   readingTheme,
+  displaySettings,
+  pinnedPage,
+  readAloudOpen,
+  displaySettingsOpen,
   annotationTool,
   activeColor,
   canUndoStroke,
@@ -90,6 +106,9 @@ export const ControlHud: React.FC<ControlHudProps> = ({
   onPrev,
   onToggleViewMode,
   onThemeChange,
+  onToggleDisplaySettings,
+  onTogglePinPage,
+  onToggleReadAloud,
   onAnnotationToolChange,
   onActiveColorChange,
   onUndoStroke,
@@ -180,8 +199,17 @@ export const ControlHud: React.FC<ControlHudProps> = ({
     onThemeChange(next);
   };
 
-  const showTopBar = !isFullscreen || fsTopVisible || annotationTool !== 'none';
-  const showBottomBar = !isFullscreen || fsBottomVisible || isScrubbing || isEditingPage;
+  const hasActiveDisplayMod =
+    displaySettings.trimMargins ||
+    displaySettings.readingRuler ||
+    displaySettings.textSelectMode ||
+    displaySettings.contrast !== 100 ||
+    displaySettings.brightness !== 100;
+
+  const showTopBar =
+    !isFullscreen || fsTopVisible || annotationTool !== 'none' || displaySettingsOpen;
+  const showBottomBar =
+    !isFullscreen || fsBottomVisible || isScrubbing || isEditingPage || readAloudOpen;
 
   return (
     <>
@@ -295,7 +323,55 @@ export const ControlHud: React.FC<ControlHudProps> = ({
               <Bookmark className="h-4 w-4" fill={isBookmarked ? 'currentColor' : 'none'} />
             </button>
 
-            <div className="mx-0.5 hidden h-4 w-px bg-slate-700/80 sm:block" />
+            {/* Pin Reference Page (Split-View) */}
+            <button
+              type="button"
+              onClick={onTogglePinPage}
+              title={
+                pinnedPage !== null
+                  ? `Unpin reference page ${pinnedPage}`
+                  : 'Pin current page on left (split-view reference)'
+              }
+              className={`hidden h-8 w-8 cursor-pointer items-center justify-center rounded-lg transition-colors duration-150 sm:flex ${
+                pinnedPage !== null
+                  ? 'bg-sky-400/25 text-sky-300'
+                  : 'text-slate-300 hover:bg-white/8 hover:text-sky-300'
+              }`}
+            >
+              {pinnedPage !== null ? <PinOff className="h-4 w-4" /> : <Pin className="h-4 w-4" />}
+            </button>
+
+            {/* Read Aloud (Text-to-Speech) */}
+            {book.getPageText && (
+              <button
+                type="button"
+                onClick={onToggleReadAloud}
+                title="Read page aloud (Text-to-Speech)"
+                className={`flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg transition-colors duration-150 ${
+                  readAloudOpen
+                    ? 'bg-sky-400/25 text-sky-300'
+                    : 'text-slate-300 hover:bg-white/8 hover:text-sky-300'
+                }`}
+              >
+                <AudioLines className="h-4 w-4" />
+              </button>
+            )}
+
+            {/* Readability & Display Settings (Margin Crop, Text Layer, Contrast, Focus Ruler) */}
+            <button
+              type="button"
+              onClick={onToggleDisplaySettings}
+              title="Readability settings (Trim margins, Selectable text, Contrast, Focus ruler)"
+              className={`flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg transition-colors duration-150 ${
+                displaySettingsOpen || hasActiveDisplayMod
+                  ? 'bg-sky-400/25 text-sky-300'
+                  : 'text-slate-300 hover:bg-white/8 hover:text-sky-300'
+              }`}
+            >
+              <SlidersHorizontal className="h-4 w-4" />
+            </button>
+
+            <div className="mx-0.5 hidden h-4 w-px bg-slate-700/80 lg:block" />
 
             {/* Annotation Mode Toggles */}
             <button
@@ -304,7 +380,7 @@ export const ControlHud: React.FC<ControlHudProps> = ({
                 onAnnotationToolChange(annotationTool === 'note' ? 'none' : 'note')
               }
               title="Pin sticky note on page"
-              className={`hidden h-8 w-8 cursor-pointer items-center justify-center rounded-lg transition-colors duration-150 sm:flex ${
+              className={`hidden h-8 w-8 cursor-pointer items-center justify-center rounded-lg transition-colors duration-150 lg:flex ${
                 annotationTool === 'note'
                   ? 'bg-sky-400/25 text-sky-300'
                   : 'text-slate-300 hover:bg-white/8 hover:text-sky-300'
@@ -319,7 +395,7 @@ export const ControlHud: React.FC<ControlHudProps> = ({
                 onAnnotationToolChange(annotationTool === 'highlight' ? 'none' : 'highlight')
               }
               title="Highlight on page"
-              className={`hidden h-8 w-8 cursor-pointer items-center justify-center rounded-lg transition-colors duration-150 sm:flex ${
+              className={`hidden h-8 w-8 cursor-pointer items-center justify-center rounded-lg transition-colors duration-150 lg:flex ${
                 annotationTool === 'highlight'
                   ? 'bg-sky-400/25 text-sky-300'
                   : 'text-slate-300 hover:bg-white/8 hover:text-sky-300'
@@ -426,7 +502,7 @@ export const ControlHud: React.FC<ControlHudProps> = ({
               type="button"
               onClick={onToggleSound}
               title={soundEnabled ? 'Mute page-flip audio' : 'Enable page-flip audio'}
-              className="hidden h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-slate-300 transition-colors duration-150 hover:bg-white/8 hover:text-sky-300 sm:flex"
+              className="hidden h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-slate-300 transition-colors duration-150 hover:bg-white/8 hover:text-sky-300 md:flex"
             >
               {soundEnabled ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4" />}
             </button>

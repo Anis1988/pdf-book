@@ -1,4 +1,10 @@
-import type { BookmarkItem, PageNote, PageStroke, ReadingTheme } from '../types/book';
+import type {
+  BookmarkItem,
+  PageNote,
+  PageStroke,
+  ReaderDisplaySettings,
+  ReadingTheme,
+} from '../types/book';
 
 const PROGRESS_PREFIX = 'aetherfolio:progress:';
 const BOOKMARKS_PREFIX = 'aetherfolio:bookmarks:';
@@ -6,6 +12,48 @@ const NOTES_PREFIX = 'aetherfolio:notes:';
 const STROKES_PREFIX = 'aetherfolio:strokes:';
 const THEME_KEY = 'aetherfolio:reading-theme';
 const ZOOM_KEY = 'aetherfolio:reading-zoom';
+const DISPLAY_KEY = 'aetherfolio:display-settings';
+
+export const DEFAULT_DISPLAY_SETTINGS: ReaderDisplaySettings = {
+  contrast: 100,
+  brightness: 100,
+  trimMargins: false,
+  readingRuler: false,
+  textSelectMode: false,
+};
+
+export function loadDisplaySettings(): ReaderDisplaySettings {
+  try {
+    const raw = localStorage.getItem(DISPLAY_KEY);
+    if (!raw) return { ...DEFAULT_DISPLAY_SETTINGS };
+    const parsed = JSON.parse(raw) as Partial<ReaderDisplaySettings>;
+    return {
+      contrast:
+        typeof parsed.contrast === 'number' && parsed.contrast >= 70 && parsed.contrast <= 160
+          ? parsed.contrast
+          : 100,
+      brightness:
+        typeof parsed.brightness === 'number' &&
+        parsed.brightness >= 60 &&
+        parsed.brightness <= 140
+          ? parsed.brightness
+          : 100,
+      trimMargins: Boolean(parsed.trimMargins),
+      readingRuler: Boolean(parsed.readingRuler),
+      textSelectMode: Boolean(parsed.textSelectMode),
+    };
+  } catch {
+    return { ...DEFAULT_DISPLAY_SETTINGS };
+  }
+}
+
+export function saveDisplaySettings(settings: ReaderDisplaySettings): void {
+  try {
+    localStorage.setItem(DISPLAY_KEY, JSON.stringify(settings));
+  } catch {
+    // ignore
+  }
+}
 
 export function loadReadingZoom(): number {
   try {

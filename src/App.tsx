@@ -1,7 +1,9 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { BookStage, getSpreadPages } from './components/BookStage';
 import { ControlHud } from './components/ControlHud';
+import { DisplaySettingsPopover } from './components/DisplaySettingsPopover';
 import { DropPortal } from './components/DropPortal';
+import { ReadAloudBar } from './components/ReadAloudBar';
 import { SidebarDrawer } from './components/SidebarDrawer';
 import { ThumbnailGridModal } from './components/ThumbnailGridModal';
 import { createDemoBook, openBookFromFiles } from './lib/documentEngine';
@@ -30,14 +32,17 @@ import {
 } from './lib/libraryDb';
 import { playFlipSound } from './lib/soundFx';
 import {
+  DEFAULT_DISPLAY_SETTINGS,
   exportBookNotesMarkdown,
   loadBookmarks,
+  loadDisplaySettings,
   loadNotes,
   loadReadingProgress,
   loadReadingTheme,
   loadReadingZoom,
   loadStrokes,
   saveBookmarks,
+  saveDisplaySettings,
   saveNotes,
   saveReadingProgress,
   saveReadingTheme,
@@ -54,6 +59,7 @@ import type {
   LibraryEntry,
   PageNote,
   PageStroke,
+  ReaderDisplaySettings,
   ReadingTheme,
   ViewMode,
 } from './types/book';
@@ -66,6 +72,12 @@ export function App() {
     typeof window !== 'undefined' && window.innerWidth < 860 ? 'single' : 'spread'
   );
   const [readingTheme, setReadingTheme] = useState<ReadingTheme>(() => loadReadingTheme());
+  const [displaySettings, setDisplaySettings] = useState<ReaderDisplaySettings>(() =>
+    loadDisplaySettings()
+  );
+  const [displaySettingsOpen, setDisplaySettingsOpen] = useState(false);
+  const [pinnedPage, setPinnedPage] = useState<number | null>(null);
+  const [readAloudOpen, setReadAloudOpen] = useState(false);
   const [zoom, setZoom] = useState<number>(() => loadReadingZoom());
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -107,6 +119,17 @@ export function App() {
     const clamped = Math.max(1, Math.min(3.5, Number(nextZoom.toFixed(2))));
     setZoom(clamped);
     saveReadingZoom(clamped);
+  }, []);
+
+  const handleDisplaySettingsChange = useCallback((next: ReaderDisplaySettings) => {
+    setDisplaySettings(next);
+    saveDisplaySettings(next);
+  }, []);
+
+  const handleResetDisplaySettings = useCallback(() => {
+    const fresh = { ...DEFAULT_DISPLAY_SETTINGS };
+    setDisplaySettings(fresh);
+    saveDisplaySettings(fresh);
   }, []);
 
   // Load IndexedDB local bookshelf on mount
@@ -265,7 +288,6 @@ export function App() {
         return nextBook;
       });
 
-      // Merge local state with Google Drive cloud sync state if connected
       const localPage = loadReadingProgress(nextBook.id);
       const localBookmarks = loadBookmarks(nextBook.id);
       const localNotes = loadNotes(nextBook.id);
@@ -294,6 +316,9 @@ export function App() {
 
       setAnnotationTool('none');
       setSearchHighlightQuery('');
+      setPinnedPage(null);
+      setReadAloudOpen(false);
+      setDisplaySettingsOpen(false);
       setFlipDirection(null);
       setPrevSpread(null);
       setSidebarOpen(false);
@@ -321,7 +346,6 @@ export function App() {
         .then(() => refreshLibrary())
         .catch(() => {});
 
-      // Auto-upload single dropped PDF/CBZ/ZIP/TXT/MD to Google Drive in the background when connected
       if (
         !skipAutoUpload &&
         getActiveAccessToken() &&
@@ -485,7 +509,7 @@ export function App() {
     if (!book) return;
     const currentSpread = getSpreadPages(currentPage, book.pageCount, viewMode);
     let nextPage: number;
-    if (viewMode === 'single') {
+    if (pinnedPage !== null || viewMode === 'single') {
       if (currentPage >= book.pageCount) return;
       nextPage = currentPage + 1;
     } else {
@@ -495,18 +519,18 @@ export function App() {
     }
 
     setPrevSpread(currentSpread);
-    setFlipDirection('next');
+    setFlipDirection(pinnedPage !== null ? null : 'next');
     setFlipKey((k) => k + 1);
     setCurrentPage(nextPage);
     persistProgress(book.id, nextPage);
     if (soundEnabled) playFlipSound('next');
-  }, [book, currentPage, viewMode, soundEnabled, persistProgress]);
+  }, [book, currentPage, viewMode, pinnedPage, soundEnabled, persistProgress]);
 
   const handlePrev = useCallback(() => {
     if (!book || currentPage <= 1) return;
     const currentSpread = getSpreadPages(currentPage, book.pageCount, viewMode);
     let prevPage: number;
-    if (viewMode === 'single') {
+    if (pinnedPage !== null || viewMode === 'single') {
       prevPage = Math.max(1, currentPage - 1);
     } else {
       const leftmost = currentSpread.left ?? 1;
@@ -514,12 +538,16 @@ export function App() {
     }
 
     setPrevSpread(currentSpread);
-    setFlipDirection('prev');
+    setFlipDirection(pinnedPage !== null ? null : 'prev');
     setFlipKey((k) => k + 1);
     setCurrentPage(prevPage);
     persistProgress(book.id, prevPage);
     if (soundEnabled) playFlipSound('prev');
-  }, [book, currentPage, viewMode, soundEnabled, persistProgress]);
+  }, [book, currentPage, viewMode, pinnedPage, soundEnabled, persistProgress]);
+
+  const handleTogglePinPage = useCallback(() => {
+    setPinnedPage((prev) => (prev !== null ? null : currentPage));
+  }, [currentPage]);
 
   const handleToggleBookmark = useCallback(() => {
     if (!book) return;
@@ -549,7 +577,6 @@ export function App() {
     [book, currentPage, notes, strokes, scheduleCloudSync]
   );
 
-  // Annotation handlers
   const handleAddNote = useCallback(
     (page: number, x: number, y: number, color: HighlightColor): string => {
       const id = `note-${page}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
@@ -673,6 +700,7 @@ export function App() {
         setAnnotationTool('none');
         setSidebarOpen(false);
         setThumbnailsOpen(false);
+        setDisplaySettingsOpen(false);
         if (searchHighlightQuery) {
           setSearchHighlightQuery('');
         }
@@ -746,6 +774,10 @@ export function App() {
         currentPage={currentPage}
         viewMode={viewMode}
         readingTheme={readingTheme}
+        displaySettings={displaySettings}
+        pinnedPage={pinnedPage}
+        readAloudOpen={readAloudOpen}
+        displaySettingsOpen={displaySettingsOpen}
         annotationTool={annotationTool}
         activeColor={activeColor}
         canUndoStroke={strokes.length > 0}
@@ -760,6 +792,9 @@ export function App() {
         onPrev={handlePrev}
         onToggleViewMode={setViewMode}
         onThemeChange={handleThemeChange}
+        onToggleDisplaySettings={() => setDisplaySettingsOpen((v) => !v)}
+        onTogglePinPage={handleTogglePinPage}
+        onToggleReadAloud={() => setReadAloudOpen((v) => !v)}
         onAnnotationToolChange={setAnnotationTool}
         onActiveColorChange={setActiveColor}
         onUndoStroke={handleUndoStroke}
@@ -778,6 +813,9 @@ export function App() {
           }
           setIsFullscreen(false);
           setSearchHighlightQuery('');
+          setPinnedPage(null);
+          setReadAloudOpen(false);
+          setDisplaySettingsOpen(false);
           book.destroy();
           setBook(null);
           refreshLibrary();
@@ -795,6 +833,8 @@ export function App() {
           currentPage={currentPage}
           viewMode={viewMode}
           readingTheme={readingTheme}
+          displaySettings={displaySettings}
+          pinnedPage={pinnedPage}
           zoom={zoom}
           isFullscreen={isFullscreen}
           searchHighlightQuery={searchHighlightQuery}
@@ -813,12 +853,34 @@ export function App() {
           }}
           onZoomChange={handleZoomChange}
           onClearSearchHighlight={() => setSearchHighlightQuery('')}
+          onDisableTextSelect={() =>
+            handleDisplaySettingsChange({ ...displaySettings, textSelectMode: false })
+          }
+          onUnpinPage={() => setPinnedPage(null)}
           onAddNote={handleAddNote}
           onUpdateNote={handleUpdateNote}
           onDeleteNote={handleDeleteNote}
           onAddStroke={handleAddStroke}
         />
       </main>
+
+      <DisplaySettingsPopover
+        isOpen={displaySettingsOpen}
+        settings={displaySettings}
+        canTrimMargins={Boolean(book.getPageCropBounds)}
+        canSelectText={Boolean(book.getPageTextSpans)}
+        onChange={handleDisplaySettingsChange}
+        onReset={handleResetDisplaySettings}
+        onClose={() => setDisplaySettingsOpen(false)}
+      />
+
+      <ReadAloudBar
+        isOpen={readAloudOpen}
+        book={book}
+        currentPage={currentPage}
+        onNextPage={handleNext}
+        onClose={() => setReadAloudOpen(false)}
+      />
 
       <SidebarDrawer
         isOpen={sidebarOpen}

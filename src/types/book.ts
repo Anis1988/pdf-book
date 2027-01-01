@@ -52,6 +52,31 @@ export interface SearchHighlightRect {
   h: number;
 }
 
+export interface PageTextSpan {
+  str: string;
+  /** Normalized 0..1 coordinates relative to page dimensions */
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export interface PageCropBounds {
+  /** Normalized 0..1 bounds of the visible content area */
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
+export interface ReaderDisplaySettings {
+  contrast: number;
+  brightness: number;
+  trimMargins: boolean;
+  readingRuler: boolean;
+  textSelectMode: boolean;
+}
+
 export interface LibraryEntry {
   id: string;
   title: string;
@@ -101,5 +126,17 @@ export interface BookDocument {
     query: string,
     signal?: AbortSignal
   ) => Promise<SearchHighlightRect[]>;
+  getPageTextSpans?: (
+    pageNumber: number,
+    signal?: AbortSignal
+  ) => Promise<PageTextSpan[]>;
+  getPageText?: (
+    pageNumber: number,
+    signal?: AbortSignal
+  ) => Promise<string>;
+  getPageCropBounds?: (
+    pageNumber: number,
+    signal?: AbortSignal
+  ) => Promise<PageCropBounds | null>;
   destroy: () => void;
 }

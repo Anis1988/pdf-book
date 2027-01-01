@@ -1,11 +1,14 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ChevronLeft, ChevronRight, Move, Search, X } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Move, Pin, Search, Type, X } from 'lucide-react';
 import type {
   AnnotationTool,
   BookDocument,
   HighlightColor,
+  PageCropBounds,
   PageNote,
   PageStroke,
+  PageTextSpan,
+  ReaderDisplaySettings,
   ReadingTheme,
   SearchHighlightRect,
   ViewMode,
@@ -17,6 +20,8 @@ interface BookStageProps {
   currentPage: number;
   viewMode: ViewMode;
   readingTheme: ReadingTheme;
+  displaySettings: ReaderDisplaySettings;
+  pinnedPage: number | null;
   zoom: number;
   isFullscreen: boolean;
   searchHighlightQuery: string;
@@ -32,6 +37,8 @@ interface BookStageProps {
   onFlipComplete: () => void;
   onZoomChange: (nextZoom: number) => void;
   onClearSearchHighlight: () => void;
+  onDisableTextSelect: () => void;
+  onUnpinPage: () => void;
   onAddNote: (page: number, x: number, y: number, color: HighlightColor) => string;
   onUpdateNote: (id: string, text: string) => void;
   onDeleteNote: (id: string) => void;
@@ -43,6 +50,7 @@ interface PageSurfaceProps {
   pageNumber: number | null;
   targetWidth: number;
   readingTheme: ReadingTheme;
+  displaySettings: ReaderDisplaySettings;
   side: 'left' | 'right' | 'single';
   canTurn?: boolean;
   searchHighlightQuery?: string;
@@ -56,17 +64,43 @@ interface PageSurfaceProps {
   onAddStroke?: (stroke: PageStroke) => void;
 }
 
-const THEME_FILTER_CLASS: Record<ReadingTheme, string> = {
-  original: '',
-  night: 'reading-theme-night',
-  amber: 'reading-theme-amber',
-};
+function buildPageFilter(theme: ReadingTheme, settings: ReaderDisplaySettings): string {
+  const b = settings.brightness / 100;
+  const c = settings.contrast / 100;
+
+  if (theme === 'night') {
+    return `invert(0.91) hue-rotate(180deg) brightness(${(0.95 * b).toFixed(2)}) contrast(${(
+      1.04 * c
+    ).toFixed(2)})`;
+  }
+  if (theme === 'amber') {
+    return `sepia(0.32) brightness(${(0.95 * b).toFixed(2)}) contrast(${(1.02 * c).toFixed(2)})`;
+  }
+  if (settings.brightness === 100 && settings.contrast === 100) {
+    return 'none';
+  }
+  return `brightness(${b.toFixed(2)}) contrast(${c.toFixed(2)})`;
+}
+
+function buildCropTransform(bounds: PageCropBounds | null): string | undefined {
+  if (!bounds) return undefined;
+  const cropW = Math.max(0.25, bounds.right - bounds.left);
+  const cropH = Math.max(0.25, bounds.bottom - bounds.top);
+  const scale = Math.min(1.65, 1 / Math.max(cropW, cropH));
+  if (scale <= 1.03) return undefined;
+  const centerX = (bounds.left + bounds.right) / 2;
+  const centerY = (bounds.top + bounds.bottom) / 2;
+  const shiftX = (0.5 - centerX) * 100;
+  const shiftY = (0.5 - centerY) * 100;
+  return `scale(${scale.toFixed(3)}) translate(${shiftX.toFixed(2)}%, ${shiftY.toFixed(2)}%)`;
+}
 
 const PageSurface: React.FC<PageSurfaceProps> = ({
   book,
   pageNumber,
   targetWidth,
   readingTheme,
+  displaySettings,
   side,
   canTurn = false,
   searchHighlightQuery = '',
@@ -82,6 +116,8 @@ const PageSurface: React.FC<PageSurfaceProps> = ({
   const [src, setSrc] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [highlightRects, setHighlightRects] = useState<SearchHighlightRect[]>([]);
+  const [textSpans, setTextSpans] = useState<PageTextSpan[]>([]);
+  const [cropBounds, setCropBounds] = useState<PageCropBounds | null>(null);
 
   useEffect(() => {
     if (!pageNumber || pageNumber < 1 || pageNumber > book.pageCount) {
@@ -112,6 +148,7 @@ const PageSurface: React.FC<PageSurfaceProps> = ({
     };
   }, [book, pageNumber, targetWidth]);
 
+  // Search highlight coordinates
   useEffect(() => {
     const q = searchHighlightQuery.trim();
     if (!q || !pageNumber || !book.getSearchHighlights) {
@@ -138,6 +175,63 @@ const PageSurface: React.FC<PageSurfaceProps> = ({
     };
   }, [book, pageNumber, searchHighlightQuery]);
 
+  // Selectable PDF text layer spans
+  useEffect(() => {
+    if (
+      !displaySettings.textSelectMode ||
+      annotationTool !== 'none' ||
+      !pageNumber ||
+      !book.getPageTextSpans
+    ) {
+      setTextSpans([]);
+      return;
+    }
+
+    const controller = new AbortController();
+    book
+      .getPageTextSpans(pageNumber, controller.signal)
+      .then((spans) => {
+        if (!controller.signal.aborted) {
+          setTextSpans(spans);
+        }
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) {
+          setTextSpans([]);
+        }
+      });
+
+    return () => {
+      controller.abort();
+    };
+  }, [book, pageNumber, displaySettings.textSelectMode, annotationTool]);
+
+  // Smart Margin Auto-Crop bounds
+  useEffect(() => {
+    if (!displaySettings.trimMargins || !pageNumber || !book.getPageCropBounds) {
+      setCropBounds(null);
+      return;
+    }
+
+    const controller = new AbortController();
+    book
+      .getPageCropBounds(pageNumber, controller.signal)
+      .then((bounds) => {
+        if (!controller.signal.aborted) {
+          setCropBounds(bounds);
+        }
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) {
+          setCropBounds(null);
+        }
+      });
+
+    return () => {
+      controller.abort();
+    };
+  }, [book, pageNumber, displaySettings.trimMargins]);
+
   if (!pageNumber || pageNumber < 1 || pageNumber > book.pageCount) {
     return (
       <div className="relative flex h-full w-full items-center justify-center bg-[#070b14]">
@@ -146,62 +240,101 @@ const PageSurface: React.FC<PageSurfaceProps> = ({
     );
   }
 
+  const pageFilter = buildPageFilter(readingTheme, displaySettings);
+  const cropTransform = displaySettings.trimMargins ? buildCropTransform(cropBounds) : undefined;
+  const textSelectable = displaySettings.textSelectMode && annotationTool === 'none';
+
   return (
     <div
-      className={`group relative flex h-full w-full select-none items-center justify-center overflow-hidden bg-[#0a0f1c] ${
-        canTurn && annotationTool === 'none' ? 'cursor-pointer' : ''
-      }`}
+      className={`group relative flex h-full w-full items-center justify-center overflow-hidden bg-[#0a0f1c] ${
+        textSelectable ? 'select-text' : 'select-none'
+      } ${canTurn && annotationTool === 'none' && !textSelectable ? 'cursor-pointer' : ''}`}
     >
-      {src ? (
-        <img
-          src={src}
-          alt={`Page ${pageNumber}`}
-          draggable={false}
-          className={`h-full w-full object-contain transition-[filter] duration-200 ${THEME_FILTER_CLASS[readingTheme]}`}
-        />
-      ) : (
-        <div className="flex flex-col items-center gap-3 text-slate-500">
-          <div className="h-6 w-6 animate-spin rounded-full border-2 border-sky-400/20 border-t-sky-400" />
-          <span className="tabular-nums text-xs">Rendering page {pageNumber}</span>
-        </div>
-      )}
+      {/* Inner wrapper applies Smart Margin Auto-Crop uniformly to image, highlights & text layer */}
+      <div
+        style={{
+          transform: cropTransform,
+          transition: 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1)',
+        }}
+        className="relative flex h-full w-full items-center justify-center"
+      >
+        {src ? (
+          <img
+            src={src}
+            alt={`Page ${pageNumber}`}
+            draggable={false}
+            style={{ filter: pageFilter }}
+            className="h-full w-full object-contain transition-[filter] duration-200"
+          />
+        ) : (
+          <div className="flex flex-col items-center gap-3 text-slate-500">
+            <div className="h-6 w-6 animate-spin rounded-full border-2 border-sky-400/20 border-t-sky-400" />
+            <span className="tabular-nums text-xs">Rendering page {pageNumber}</span>
+          </div>
+        )}
 
-      {/* Active Search Match Highlights */}
-      {highlightRects.length > 0 && (
-        <div className="pointer-events-none absolute inset-0 z-10">
-          {highlightRects.map((rect, idx) => (
-            <div
-              key={idx}
-              style={{
-                left: `${rect.x * 100}%`,
-                top: `${rect.y * 100}%`,
-                width: `${rect.w * 100}%`,
-                height: `${rect.h * 100}%`,
-              }}
-              className="absolute rounded-[2px] bg-amber-300/45 ring-1 ring-amber-300/90 shadow-[0_0_12px_rgba(251,191,36,0.55)]"
-            />
-          ))}
-        </div>
-      )}
+        {/* Active Search Match Highlights */}
+        {highlightRects.length > 0 && (
+          <div className="pointer-events-none absolute inset-0 z-10">
+            {highlightRects.map((rect, idx) => (
+              <div
+                key={idx}
+                style={{
+                  left: `${rect.x * 100}%`,
+                  top: `${rect.y * 100}%`,
+                  width: `${rect.w * 100}%`,
+                  height: `${rect.h * 100}%`,
+                }}
+                className="absolute rounded-[2px] bg-amber-300/45 ring-1 ring-amber-300/90 shadow-[0_0_12px_rgba(251,191,36,0.55)]"
+              />
+            ))}
+          </div>
+        )}
+
+        {/* Transparent Selectable PDF Text Layer (drag to copy any quote directly) */}
+        {textSelectable && textSpans.length > 0 && (
+          <div
+            onPointerDown={(e) => e.stopPropagation()}
+            className="absolute inset-0 z-20 select-text overflow-hidden"
+          >
+            {textSpans.map((span, idx) => (
+              <span
+                key={idx}
+                style={{
+                  left: `${span.x * 100}%`,
+                  top: `${span.y * 100}%`,
+                  width: `${span.w * 100}%`,
+                  height: `${span.h * 100}%`,
+                  fontSize: `${Math.max(8, span.h * 720)}px`,
+                  lineHeight: 1,
+                }}
+                className="absolute cursor-text whitespace-pre text-transparent selection:bg-sky-400/35 selection:text-transparent"
+              >
+                {span.str}
+              </span>
+            ))}
+          </div>
+        )}
+      </div>
 
       {loading && src && (
-        <div className="pointer-events-none absolute top-3 right-3 h-2 w-2 animate-pulse rounded-full bg-sky-400" />
+        <div className="pointer-events-none absolute top-3 right-3 z-20 h-2 w-2 animate-pulse rounded-full bg-sky-400" />
       )}
 
       {/* Spine crease shadow */}
       {side === 'left' && (
-        <div className="spine-shadow-left pointer-events-none absolute inset-y-0 right-0 w-16" />
+        <div className="spine-shadow-left pointer-events-none absolute inset-y-0 right-0 z-10 w-16" />
       )}
       {side === 'right' && (
-        <div className="spine-shadow-right pointer-events-none absolute inset-y-0 left-0 w-16" />
+        <div className="spine-shadow-right pointer-events-none absolute inset-y-0 left-0 z-10 w-16" />
       )}
 
       {/* Subtle corner-curl affordance on outer bottom corners */}
-      {canTurn && annotationTool === 'none' && side === 'right' && (
-        <div className="corner-curl-hint-right pointer-events-none absolute right-0 bottom-0 h-14 w-14 opacity-0 transition-opacity duration-200 group-hover:opacity-100" />
+      {canTurn && annotationTool === 'none' && !textSelectable && side === 'right' && (
+        <div className="corner-curl-hint-right pointer-events-none absolute right-0 bottom-0 z-10 h-14 w-14 opacity-0 transition-opacity duration-200 group-hover:opacity-100" />
       )}
-      {canTurn && annotationTool === 'none' && side === 'left' && (
-        <div className="corner-curl-hint-left pointer-events-none absolute bottom-0 left-0 h-14 w-14 opacity-0 transition-opacity duration-200 group-hover:opacity-100" />
+      {canTurn && annotationTool === 'none' && !textSelectable && side === 'left' && (
+        <div className="corner-curl-hint-left pointer-events-none absolute bottom-0 left-0 z-10 h-14 w-14 opacity-0 transition-opacity duration-200 group-hover:opacity-100" />
       )}
 
       {/* Interactive Annotations Overlay */}
@@ -251,6 +384,8 @@ export const BookStage: React.FC<BookStageProps> = ({
   currentPage,
   viewMode,
   readingTheme,
+  displaySettings,
+  pinnedPage,
   zoom,
   isFullscreen,
   searchHighlightQuery,
@@ -266,6 +401,8 @@ export const BookStage: React.FC<BookStageProps> = ({
   onFlipComplete,
   onZoomChange,
   onClearSearchHighlight,
+  onDisableTextSelect,
+  onUnpinPage,
   onAddNote,
   onUpdateNote,
   onDeleteNote,
@@ -277,6 +414,7 @@ export const BookStage: React.FC<BookStageProps> = ({
   const [isPanning, setIsPanning] = useState(false);
   const [curl, setCurl] = useState<CornerCurlState | null>(null);
   const [debouncedZoom, setDebouncedZoom] = useState(zoom);
+  const [rulerY, setRulerY] = useState(0.45);
 
   const panRef = useRef(pan);
   panRef.current = pan;
@@ -289,7 +427,6 @@ export const BookStage: React.FC<BookStageProps> = ({
     origY: number;
   } | null>(null);
 
-  // Multi-touch state for mobile pinch-to-zoom, 1-finger pan, swipe, and double-tap
   const touchStateRef = useRef<{
     mode: 'none' | 'pinch' | 'pan' | 'swipe';
     startDist: number;
@@ -311,6 +448,10 @@ export const BookStage: React.FC<BookStageProps> = ({
   });
 
   const lastTapRef = useRef<{ time: number; x: number; y: number } | null>(null);
+
+  const isSplitPinned = pinnedPage !== null;
+  const effectiveTwoPane = isSplitPinned || viewMode === 'spread';
+  const textSelectActive = displaySettings.textSelectMode && annotationTool === 'none';
 
   // Debounce high-res re-rendering slightly while zooming so pinch/wheel zoom stays fluid
   useEffect(() => {
@@ -334,10 +475,20 @@ export const BookStage: React.FC<BookStageProps> = ({
   const spread = getSpreadPages(currentPage, book.pageCount, viewMode);
 
   // Maximize page dimensions in single-page view and fullscreen mode for large, crisp text
-  const padX =
-    viewMode === 'single' ? (isFullscreen ? 0 : 8) : isFullscreen ? 8 : 96;
-  const padY =
-    viewMode === 'single' ? (isFullscreen ? 0 : 8) : isFullscreen ? 8 : 24;
+  const padX = !effectiveTwoPane
+    ? isFullscreen
+      ? 0
+      : 8
+    : isFullscreen
+    ? 8
+    : 96;
+  const padY = !effectiveTwoPane
+    ? isFullscreen
+      ? 0
+      : 8
+    : isFullscreen
+    ? 8
+    : 24;
 
   const availW = Math.max(200, stageSize.width - padX);
   const availH = Math.max(240, stageSize.height - padY);
@@ -346,7 +497,7 @@ export const BookStage: React.FC<BookStageProps> = ({
   let pageW: number;
   let pageH: number;
 
-  if (viewMode === 'spread') {
+  if (effectiveTwoPane) {
     const maxWPerPage = availW / 2;
     if (maxWPerPage / aspect <= availH) {
       pageW = Math.floor(maxWPerPage);
@@ -365,9 +516,8 @@ export const BookStage: React.FC<BookStageProps> = ({
     }
   }
 
-  const totalBookW = viewMode === 'spread' ? pageW * 2 : pageW;
+  const totalBookW = effectiveTwoPane ? pageW * 2 : pageW;
 
-  // Clamp pan so users can freely reach every edge & corner of the zoomed book without losing it off-screen
   const clampPan = useCallback(
     (x: number, y: number, currentZoom: number) => {
       if (currentZoom <= 1) return { x: 0, y: 0 };
@@ -383,7 +533,6 @@ export const BookStage: React.FC<BookStageProps> = ({
     [totalBookW, pageH, stageSize.width, stageSize.height]
   );
 
-  // Re-clamp pan whenever zoom or viewport changes
   useEffect(() => {
     if (zoom <= 1) {
       setPan({ x: 0, y: 0 });
@@ -400,24 +549,22 @@ export const BookStage: React.FC<BookStageProps> = ({
       const topY = Math.max(0, (pageH * zoom - stageSize.height) / 2);
       setPan(clampPan(0, topY, zoom));
     }
-    // Only re-align when the page actually changes
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentPage]);
 
-  // High-resolution render width scales with zoom for razor-sharp readability
   const renderTargetWidth = Math.round(Math.max(900, pageW) * Math.max(1, debouncedZoom));
 
-  // Background prefetch adjacent spreads at full crisp base resolution
+  // Background prefetch adjacent spreads
   useEffect(() => {
     const pagesToPrefetch: number[] = [];
-    const step = viewMode === 'spread' ? 2 : 1;
+    const step = viewMode === 'spread' && !isSplitPinned ? 2 : 1;
     for (let offset = 1; offset <= 2; offset++) {
       const fwd = currentPage + offset * step;
       const bwd = currentPage - offset * step;
       if (fwd <= book.pageCount) pagesToPrefetch.push(fwd);
-      if (fwd + 1 <= book.pageCount && viewMode === 'spread') pagesToPrefetch.push(fwd + 1);
+      if (fwd + 1 <= book.pageCount && step === 2) pagesToPrefetch.push(fwd + 1);
       if (bwd >= 1) pagesToPrefetch.push(bwd);
-      if (bwd - 1 >= 1 && viewMode === 'spread') pagesToPrefetch.push(bwd - 1);
+      if (bwd - 1 >= 1 && step === 2) pagesToPrefetch.push(bwd - 1);
     }
 
     const timer = window.setTimeout(() => {
@@ -427,11 +574,11 @@ export const BookStage: React.FC<BookStageProps> = ({
     }, 160);
 
     return () => window.clearTimeout(timer);
-  }, [book, currentPage, pageW, viewMode]);
+  }, [book, currentPage, pageW, viewMode, isSplitPinned]);
 
   const canGoPrev = currentPage > 1;
   const canGoNext =
-    viewMode === 'single'
+    isSplitPinned || viewMode === 'single'
       ? currentPage < book.pageCount
       : (spread.right ?? spread.left ?? 1) < book.pageCount;
 
@@ -455,7 +602,17 @@ export const BookStage: React.FC<BookStageProps> = ({
       )
     : null;
 
-  // Native non-passive wheel listener so two-finger trackpad scroll pans smoothly & pinch/Ctrl+wheel zooms
+  // Track mouse/pointer Y for the Reading Focus Ruler
+  const updateRulerFromClientY = useCallback((clientY: number) => {
+    const el = stageRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    if (rect.height <= 0) return;
+    const ratio = (clientY - rect.top) / rect.height;
+    setRulerY(Math.max(0.08, Math.min(0.92, ratio)));
+  }, []);
+
+  // Native non-passive wheel listener for smooth trackpad pan & pinch/Ctrl+wheel zoom
   useEffect(() => {
     const el = stageRef.current;
     if (!el) return;
@@ -488,9 +645,13 @@ export const BookStage: React.FC<BookStageProps> = ({
       Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY);
 
     const onTouchStart = (e: TouchEvent) => {
-      if (annotationTool !== 'none') return;
+      if (annotationTool !== 'none' || textSelectActive) return;
       const target = e.target as HTMLElement | null;
       if (target?.closest('button, textarea, input')) return;
+
+      if (displaySettings.readingRuler && e.touches.length === 1) {
+        updateRulerFromClientY(e.touches[0].clientY);
+      }
 
       if (e.touches.length === 2) {
         e.preventDefault();
@@ -543,6 +704,10 @@ export const BookStage: React.FC<BookStageProps> = ({
       const ts = touchStateRef.current;
       if (ts.mode === 'none') return;
 
+      if (displaySettings.readingRuler && e.touches.length === 1) {
+        updateRulerFromClientY(e.touches[0].clientY);
+      }
+
       if (ts.mode === 'pinch' && e.touches.length === 2) {
         e.preventDefault();
         const dist = getTouchDist(e.touches[0], e.touches[1]);
@@ -577,7 +742,6 @@ export const BookStage: React.FC<BookStageProps> = ({
     const onTouchEnd = (e: TouchEvent) => {
       const ts = touchStateRef.current;
 
-      // If 1 finger remains after a pinch, transition cleanly out of pinch
       if (ts.mode === 'pinch') {
         if (e.touches.length < 2) {
           ts.mode = 'none';
@@ -603,7 +767,6 @@ export const BookStage: React.FC<BookStageProps> = ({
         }
       }
 
-      // Double-tap gesture to toggle 2.0x / 1.0x zoom cleanly on mobile
       if (!ts.moved && changed && (ts.mode === 'pan' || ts.mode === 'swipe')) {
         const now = Date.now();
         const prevTap = lastTapRef.current;
@@ -633,12 +796,23 @@ export const BookStage: React.FC<BookStageProps> = ({
       el.removeEventListener('touchend', onTouchEnd);
       el.removeEventListener('touchcancel', onTouchEnd);
     };
-  }, [zoom, annotationTool, canGoNext, canGoPrev, clampPan, onNext, onPrev, onZoomChange]);
+  }, [
+    zoom,
+    annotationTool,
+    textSelectActive,
+    displaySettings.readingRuler,
+    canGoNext,
+    canGoPrev,
+    clampPan,
+    updateRulerFromClientY,
+    onNext,
+    onPrev,
+    onZoomChange,
+  ]);
 
   const handleStagePointerDown = (e: React.PointerEvent) => {
-    // Touch is handled by the dedicated multi-touch handler above
     if (e.pointerType === 'touch') return;
-    if (zoom <= 1 || annotationTool !== 'none') return;
+    if (zoom <= 1 || annotationTool !== 'none' || textSelectActive) return;
     if ((e.target as HTMLElement).closest('button, textarea, input')) return;
 
     e.preventDefault();
@@ -654,6 +828,10 @@ export const BookStage: React.FC<BookStageProps> = ({
   };
 
   const handleStagePointerMove = (e: React.PointerEvent) => {
+    if (displaySettings.readingRuler) {
+      updateRulerFromClientY(e.clientY);
+    }
+
     if (e.pointerType === 'touch') return;
 
     if (panDragRef.current) {
@@ -705,14 +883,14 @@ export const BookStage: React.FC<BookStageProps> = ({
   };
 
   const handleDoubleClick = (e: React.MouseEvent) => {
-    if (annotationTool !== 'none') return;
+    if (annotationTool !== 'none' || textSelectActive) return;
     if ((e.target as HTMLElement).closest('button, textarea, input')) return;
     onZoomChange(zoom > 1 ? 1 : 2);
   };
 
   const startPageCurl = (direction: 'next' | 'prev', e: React.PointerEvent) => {
     if (e.pointerType === 'touch') return;
-    if (zoom > 1 || annotationTool !== 'none') return;
+    if (zoom > 1 || annotationTool !== 'none' || textSelectActive || isSplitPinned) return;
     if (direction === 'next' && !canGoNext) return;
     if (direction === 'prev' && !canGoPrev) return;
     e.stopPropagation();
@@ -736,8 +914,10 @@ export const BookStage: React.FC<BookStageProps> = ({
       onPointerUp={handleStagePointerUp}
       onPointerCancel={handleStagePointerUp}
       onDoubleClick={handleDoubleClick}
-      className={`book-perspective relative flex h-full w-full touch-none items-center justify-center overflow-hidden ${
-        zoom > 1 && annotationTool === 'none'
+      className={`book-perspective relative flex h-full w-full items-center justify-center overflow-hidden ${
+        textSelectActive ? 'touch-auto' : 'touch-none'
+      } ${
+        zoom > 1 && annotationTool === 'none' && !textSelectActive
           ? isPanning
             ? 'cursor-grabbing'
             : 'cursor-grab'
@@ -762,15 +942,34 @@ export const BookStage: React.FC<BookStageProps> = ({
         </div>
       )}
 
-      {/* Subtle Pan Hint Pill when zoomed in (hidden in fullscreen or when search pill is shown) */}
-      {!isFullscreen && !searchHighlightQuery && zoom > 1 && annotationTool === 'none' && (
-        <div className="glass-hud pointer-events-none absolute top-3 left-1/2 z-30 hidden -translate-x-1/2 items-center gap-2 rounded-full border border-sky-400/30 px-3 py-1 text-xs text-sky-200 sm:flex">
-          <Move className="h-3.5 w-3.5 text-sky-300" />
-          <span>Drag or scroll to move around · Double-click to reset</span>
+      {/* Text Select Mode Active Pill */}
+      {!searchHighlightQuery && textSelectActive && (
+        <div className="glass-hud absolute top-3 left-1/2 z-30 flex -translate-x-1/2 items-center gap-2 rounded-full border border-sky-400/40 bg-slate-950/85 px-3 py-1 text-xs text-sky-200">
+          <Type className="h-3.5 w-3.5 text-sky-300" />
+          <span>Select text to copy</span>
+          <button
+            type="button"
+            onClick={onDisableTextSelect}
+            className="ml-1 cursor-pointer rounded-full bg-sky-400/20 px-2 py-0.5 text-[11px] font-medium text-sky-200 hover:bg-sky-400/30"
+          >
+            Done
+          </button>
         </div>
       )}
 
-      {/* Side Quick-Flip Buttons (Desktop only; hidden in fullscreen for distraction-free reading) */}
+      {/* Subtle Pan Hint Pill when zoomed in */}
+      {!isFullscreen &&
+        !searchHighlightQuery &&
+        !textSelectActive &&
+        zoom > 1 &&
+        annotationTool === 'none' && (
+          <div className="glass-hud pointer-events-none absolute top-3 left-1/2 z-30 hidden -translate-x-1/2 items-center gap-2 rounded-full border border-sky-400/30 px-3 py-1 text-xs text-sky-200 sm:flex">
+            <Move className="h-3.5 w-3.5 text-sky-300" />
+            <span>Drag or scroll to move around · Double-click to reset</span>
+          </div>
+        )}
+
+      {/* Side Quick-Flip Buttons (Desktop only; hidden in fullscreen) */}
       {!isFullscreen && (
         <>
           <button
@@ -795,6 +994,24 @@ export const BookStage: React.FC<BookStageProps> = ({
         </>
       )}
 
+      {/* Reading Focus Ruler Overlay */}
+      {displaySettings.readingRuler && (
+        <div className="pointer-events-none absolute inset-0 z-25">
+          <div
+            style={{ height: `max(0px, calc(${rulerY * 100}% - 44px))` }}
+            className="absolute top-0 left-0 right-0 bg-slate-950/55 transition-[height] duration-75"
+          />
+          <div
+            style={{ top: `calc(${rulerY * 100}% - 44px)`, height: '88px' }}
+            className="absolute left-0 right-0 border-y border-sky-400/45 bg-transparent shadow-[0_0_24px_rgba(56,189,248,0.12)] transition-[top] duration-75"
+          />
+          <div
+            style={{ top: `calc(${rulerY * 100}% + 44px)` }}
+            className="absolute right-0 bottom-0 left-0 bg-slate-950/55 transition-[top] duration-75"
+          />
+        </div>
+      )}
+
       {/* Scaled & Panned 3D Book Container */}
       <div
         style={{
@@ -805,7 +1022,74 @@ export const BookStage: React.FC<BookStageProps> = ({
         }}
         className="relative flex items-center justify-center"
       >
-        {viewMode === 'spread' ? (
+        {isSplitPinned ? (
+          /* Pinned Reference Split-View: Left = Pinned Page, Right = Active Reading Page */
+          <div
+            style={{ width: pageW * 2, height: pageH }}
+            className="book-shell relative flex rounded-md bg-[#070b14]"
+          >
+            <div
+              style={{ width: pageW, height: pageH }}
+              className="relative overflow-hidden rounded-l-md border-r border-sky-400/35"
+            >
+              <PageSurface
+                book={book}
+                pageNumber={pinnedPage}
+                targetWidth={renderTargetWidth}
+                readingTheme={readingTheme}
+                displaySettings={displaySettings}
+                side="left"
+                searchHighlightQuery={searchHighlightQuery}
+                annotationTool={annotationTool}
+                activeColor={activeColor}
+                notes={notesFor(pinnedPage)}
+                strokes={strokesFor(pinnedPage)}
+                onAddNote={onAddNote}
+                onUpdateNote={onUpdateNote}
+                onDeleteNote={onDeleteNote}
+                onAddStroke={onAddStroke}
+              />
+              <div className="glass-hud absolute top-2.5 left-2.5 z-30 flex items-center gap-1.5 rounded-full border border-sky-400/45 bg-slate-950/85 px-2.5 py-1 text-[11px] font-medium text-sky-200">
+                <Pin className="h-3 w-3 text-sky-400" />
+                <span className="tabular-nums">Pinned · p. {pinnedPage}</span>
+                <button
+                  type="button"
+                  onClick={onUnpinPage}
+                  aria-label="Unpin reference page"
+                  className="ml-0.5 flex h-4 w-4 cursor-pointer items-center justify-center rounded-full text-sky-300 hover:bg-sky-400/20"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </div>
+            </div>
+
+            <div
+              style={{ width: pageW, height: pageH }}
+              className="relative overflow-hidden rounded-r-md"
+            >
+              <PageSurface
+                book={book}
+                pageNumber={currentPage}
+                targetWidth={renderTargetWidth}
+                readingTheme={readingTheme}
+                displaySettings={displaySettings}
+                side="right"
+                searchHighlightQuery={searchHighlightQuery}
+                annotationTool={annotationTool}
+                activeColor={activeColor}
+                notes={notesFor(currentPage)}
+                strokes={strokesFor(currentPage)}
+                onAddNote={onAddNote}
+                onUpdateNote={onUpdateNote}
+                onDeleteNote={onDeleteNote}
+                onAddStroke={onAddStroke}
+              />
+              <div className="glass-hud tabular-nums pointer-events-none absolute top-2.5 right-2.5 z-30 rounded-full border border-slate-700/80 bg-slate-950/75 px-2.5 py-1 text-[11px] text-slate-300">
+                Reading · p. {currentPage}
+              </div>
+            </div>
+          </div>
+        ) : viewMode === 'spread' ? (
           <div
             style={{ width: pageW * 2, height: pageH }}
             className="book-shell relative flex rounded-md bg-[#070b14]"
@@ -827,6 +1111,7 @@ export const BookStage: React.FC<BookStageProps> = ({
                 }
                 targetWidth={renderTargetWidth}
                 readingTheme={readingTheme}
+                displaySettings={displaySettings}
                 side="left"
                 canTurn={canGoPrev && zoom <= 1}
                 searchHighlightQuery={searchHighlightQuery}
@@ -861,6 +1146,7 @@ export const BookStage: React.FC<BookStageProps> = ({
                 }
                 targetWidth={renderTargetWidth}
                 readingTheme={readingTheme}
+                displaySettings={displaySettings}
                 side="right"
                 canTurn={canGoNext && zoom <= 1}
                 searchHighlightQuery={searchHighlightQuery}
@@ -893,6 +1179,7 @@ export const BookStage: React.FC<BookStageProps> = ({
                     pageNumber={spread.right}
                     targetWidth={renderTargetWidth}
                     readingTheme={readingTheme}
+                    displaySettings={displaySettings}
                     side="right"
                   />
                   <div
@@ -906,6 +1193,7 @@ export const BookStage: React.FC<BookStageProps> = ({
                     pageNumber={nextSpreadTarget.left}
                     targetWidth={renderTargetWidth}
                     readingTheme={readingTheme}
+                    displaySettings={displaySettings}
                     side="left"
                   />
                   <div
@@ -933,6 +1221,7 @@ export const BookStage: React.FC<BookStageProps> = ({
                     pageNumber={spread.left}
                     targetWidth={renderTargetWidth}
                     readingTheme={readingTheme}
+                    displaySettings={displaySettings}
                     side="left"
                   />
                   <div
@@ -946,6 +1235,7 @@ export const BookStage: React.FC<BookStageProps> = ({
                     pageNumber={prevSpreadTarget.right}
                     targetWidth={renderTargetWidth}
                     readingTheme={readingTheme}
+                    displaySettings={displaySettings}
                     side="right"
                   />
                   <div
@@ -970,6 +1260,7 @@ export const BookStage: React.FC<BookStageProps> = ({
                     pageNumber={prevSpread.right}
                     targetWidth={renderTargetWidth}
                     readingTheme={readingTheme}
+                    displaySettings={displaySettings}
                     side="right"
                   />
                 </div>
@@ -979,6 +1270,7 @@ export const BookStage: React.FC<BookStageProps> = ({
                     pageNumber={spread.left}
                     targetWidth={renderTargetWidth}
                     readingTheme={readingTheme}
+                    displaySettings={displaySettings}
                     side="left"
                   />
                 </div>
@@ -998,6 +1290,7 @@ export const BookStage: React.FC<BookStageProps> = ({
                     pageNumber={prevSpread.left}
                     targetWidth={renderTargetWidth}
                     readingTheme={readingTheme}
+                    displaySettings={displaySettings}
                     side="left"
                   />
                 </div>
@@ -1007,6 +1300,7 @@ export const BookStage: React.FC<BookStageProps> = ({
                     pageNumber={spread.right}
                     targetWidth={renderTargetWidth}
                     readingTheme={readingTheme}
+                    displaySettings={displaySettings}
                     side="right"
                   />
                 </div>
@@ -1026,6 +1320,7 @@ export const BookStage: React.FC<BookStageProps> = ({
               pageNumber={currentPage}
               targetWidth={renderTargetWidth}
               readingTheme={readingTheme}
+              displaySettings={displaySettings}
               side="single"
               searchHighlightQuery={searchHighlightQuery}
               annotationTool={annotationTool}
@@ -1038,7 +1333,7 @@ export const BookStage: React.FC<BookStageProps> = ({
               onAddStroke={onAddStroke}
             />
 
-            {zoom <= 1 && annotationTool === 'none' && (
+            {zoom <= 1 && annotationTool === 'none' && !textSelectActive && (
               <>
                 <button
                   type="button"
@@ -1072,6 +1367,7 @@ export const BookStage: React.FC<BookStageProps> = ({
                   pageNumber={prevSpread.left}
                   targetWidth={renderTargetWidth}
                   readingTheme={readingTheme}
+                  displaySettings={displaySettings}
                   side="single"
                 />
               </div>
