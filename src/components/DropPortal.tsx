@@ -17,6 +17,8 @@ interface DropPortalProps {
   library: LibraryEntry[];
   driveConfigured: boolean;
   driveConnected: boolean;
+  driveReconnecting: boolean;
+  driveEmail: string | null;
   driveBooks: DriveBookFile[];
   driveBusyText: string | null;
   driveProgress: number | null;
@@ -44,6 +46,8 @@ export const DropPortal: React.FC<DropPortalProps> = ({
   library,
   driveConfigured,
   driveConnected,
+  driveReconnecting,
+  driveEmail,
   driveBooks,
   driveBusyText,
   driveProgress,
@@ -111,12 +115,21 @@ export const DropPortal: React.FC<DropPortalProps> = ({
             <button
               type="button"
               onClick={onDisconnectDrive}
-              title="Disconnect Google Drive"
+              title={
+                driveEmail
+                  ? `Synced as ${driveEmail} — click to disconnect`
+                  : 'Disconnect Google Drive'
+              }
               className="flex cursor-pointer items-center gap-2 rounded-lg border border-emerald-400/35 bg-emerald-400/10 px-3 py-2 text-sm font-medium text-emerald-200 transition-colors duration-150 hover:border-rose-400/40 hover:bg-rose-500/10 hover:text-rose-200"
             >
               <Cloud className="h-4 w-4" />
               <span className="hidden sm:inline">Drive synced</span>
             </button>
+          ) : driveReconnecting ? (
+            <div className="flex items-center gap-2 rounded-lg border border-sky-400/35 bg-sky-400/10 px-3 py-2 text-sm font-medium text-sky-200">
+              <RefreshCw className="h-4 w-4 animate-spin text-sky-300" />
+              <span className="hidden sm:inline">Reconnecting Drive...</span>
+            </div>
           ) : (
             <button
               type="button"
@@ -124,13 +137,17 @@ export const DropPortal: React.FC<DropPortalProps> = ({
               disabled={isLoading}
               title={
                 driveConfigured
-                  ? 'Sign in with Google to sync books across devices'
-                  : 'Add VITE_GOOGLE_CLIENT_ID in Vercel to enable Google Drive sync'
+                  ? driveEmail
+                    ? `Reconnect ${driveEmail} to Google Drive`
+                    : 'Sign in with Google to sync books across devices'
+                  : 'Add GOOGLE_CLIENT_ID in Vercel to enable Google Drive sync'
               }
               className="flex cursor-pointer items-center gap-2 rounded-lg border border-slate-700 bg-slate-900/80 px-3 py-2 text-sm font-medium text-slate-200 transition-colors duration-150 hover:border-sky-400/50 hover:text-sky-200 disabled:opacity-50"
             >
               <Cloud className="h-4 w-4 text-sky-300" />
-              <span className="hidden sm:inline">Connect Google Drive</span>
+              <span className="hidden sm:inline">
+                {driveEmail ? 'Reconnect Drive' : 'Connect Google Drive'}
+              </span>
             </button>
           )}
 

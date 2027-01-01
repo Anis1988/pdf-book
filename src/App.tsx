@@ -12,13 +12,17 @@ import {
   consumeOAuthRedirectError,
   deleteDriveFile,
   downloadDriveBook,
+  fetchAndSaveDriveUserEmail,
   getActiveAccessToken,
+  getSavedDriveEmail,
   isDriveAutoConnectEnabled,
   isGoogleDriveConfigured,
   listDriveBooks,
+  loadCachedDriveBooks,
   loadCloudSyncState,
   restoreSavedDriveSession,
   saveCloudSyncState,
+  shouldAttemptSilentReconnect,
   signOutGoogleDrive,
   trySilentDriveReconnect,
   uploadBookToDrive,
@@ -83,11 +87,15 @@ export function App() {
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [driveConnected, setDriveConnected] = useState(() => Boolean(restoreSavedDriveSession()));
+  const [driveReconnecting, setDriveReconnecting] = useState(() => shouldAttemptSilentReconnect());
+  const [driveEmail, setDriveEmail] = useState<string | null>(() => getSavedDriveEmail());
   const [error, setError] = useState<string | null>(() => consumeOAuthRedirectError());
 
   // Google Drive Cloud Sync state
   const driveConfigured = isGoogleDriveConfigured();
-  const [driveBooks, setDriveBooks] = useState<DriveBookFile[]>([]);
+  const [driveBooks, setDriveBooks] = useState<DriveBookFile[]>(() =>
+    isDriveAutoConnectEnabled() ? loadCachedDriveBooks() : []
+  );
   const [driveBusyText, setDriveBusyText] = useState<string | null>(null);
   const [driveProgress, setDriveProgress] = useState<number | null>(null);
   const [driveSyncStatus, setDriveSyncStatus] = useState<'off' | 'syncing' | 'synced'>('off');
@@ -145,25 +153,33 @@ export function App() {
   // Refresh Google Drive library & cloud sync payload
   const refreshDrive = useCallback(async () => {
     if (!getActiveAccessToken()) {
-      if (isDriveAutoConnectEnabled()) {
+      if (shouldAttemptSilentReconnect()) {
+        setDriveReconnecting(true);
         const refreshed = await trySilentDriveReconnect();
         if (!refreshed) {
+          setDriveReconnecting(false);
           setDriveConnected(false);
-          setDriveBooks([]);
           return;
         }
       } else {
+        setDriveReconnecting(false);
         setDriveConnected(false);
-        setDriveBooks([]);
         return;
       }
     }
     try {
-      const [booksList, syncData] = await Promise.all([listDriveBooks(), loadCloudSyncState()]);
+      const [booksList, syncData, email] = await Promise.all([
+        listDriveBooks(),
+        loadCloudSyncState(),
+        fetchAndSaveDriveUserEmail(),
+      ]);
       setDriveBooks(booksList);
       cloudSyncRef.current = syncData;
+      if (email) setDriveEmail(email);
       setDriveConnected(true);
+      setDriveReconnecting(false);
     } catch (err) {
+      setDriveReconnecting(false);
       if (!getActiveAccessToken()) {
         setDriveConnected(false);
       }
@@ -180,10 +196,13 @@ export function App() {
       return;
     }
 
-    if (isDriveAutoConnectEnabled()) {
+    if (shouldAttemptSilentReconnect()) {
+      setDriveReconnecting(true);
       let cancelled = false;
       trySilentDriveReconnect().then((token) => {
-        if (!cancelled && token) {
+        if (cancelled) return;
+        setDriveReconnecting(false);
+        if (token) {
           setDriveConnected(true);
         }
       });
@@ -396,6 +415,8 @@ export function App() {
   const handleDisconnectDrive = useCallback(() => {
     signOutGoogleDrive();
     setDriveConnected(false);
+    setDriveReconnecting(false);
+    setDriveEmail(null);
     setDriveBooks([]);
     setDriveSyncStatus('off');
     cloudSyncRef.current = {};
@@ -739,6 +760,8 @@ export function App() {
           library={library}
           driveConfigured={driveConfigured}
           driveConnected={driveConnected}
+          driveReconnecting={driveReconnecting}
+          driveEmail={driveEmail}
           driveBooks={driveBooks}
           driveBusyText={driveBusyText}
           driveProgress={driveProgress}
