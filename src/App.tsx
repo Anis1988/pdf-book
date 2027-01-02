@@ -27,13 +27,6 @@ import {
   trySilentDriveReconnect,
   uploadBookToDrive,
 } from './lib/googleDrive';
-import {
-  deleteLibraryEntry,
-  listLibraryEntries,
-  saveLibraryEntry,
-  updateLibraryProgress,
-  urlToCoverDataUrl,
-} from './lib/libraryDb';
 import { playFlipSound } from './lib/soundFx';
 import {
   DEFAULT_DISPLAY_SETTINGS,
@@ -60,7 +53,6 @@ import type {
   CloudSyncPayload,
   DriveBookFile,
   HighlightColor,
-  LibraryEntry,
   PageNote,
   PageStroke,
   ReaderDisplaySettings,
@@ -70,7 +62,6 @@ import type {
 
 export function App() {
   const [book, setBook] = useState<BookDocument | null>(null);
-  const [library, setLibrary] = useState<LibraryEntry[]>([]);
   const [currentPage, setCurrentPage] = useState(1);
   const [viewMode, setViewMode] = useState<ViewMode>(() =>
     typeof window !== 'undefined' && window.innerWidth < 860 ? 'single' : 'spread'
@@ -140,15 +131,7 @@ export function App() {
     saveDisplaySettings(fresh);
   }, []);
 
-  // Load IndexedDB local bookshelf on mount
-  const refreshLibrary = useCallback(async () => {
-    const entries = await listLibraryEntries();
-    setLibrary(entries);
-  }, []);
 
-  useEffect(() => {
-    refreshLibrary();
-  }, [refreshLibrary]);
 
   // Refresh Google Drive library & cloud sync payload
   const refreshDrive = useCallback(async () => {
@@ -294,7 +277,6 @@ export function App() {
   const persistProgress = useCallback(
     (docId: string, page: number) => {
       saveReadingProgress(docId, page);
-      updateLibraryProgress(docId, page).catch(() => {});
       scheduleCloudSync(docId, page, bookmarks, notes, strokes);
     },
     [bookmarks, notes, strokes, scheduleCloudSync]
@@ -345,26 +327,6 @@ export function App() {
       setError(null);
       setDriveSyncStatus(getActiveAccessToken() ? 'synced' : 'off');
 
-      // Save to local IndexedDB shelf asynchronously
-      nextBook
-        .renderPage(1, 240)
-        .then((url) => urlToCoverDataUrl(url))
-        .catch(() => null)
-        .then((coverDataUrl) =>
-          saveLibraryEntry({
-            id: nextBook.id,
-            title: nextBook.title,
-            sourceType: nextBook.sourceType,
-            pageCount: nextBook.pageCount,
-            lastPage: finalPage,
-            coverDataUrl,
-            updatedAt: Date.now(),
-            files: sourceFiles,
-          })
-        )
-        .then(() => refreshLibrary())
-        .catch(() => {});
-
       if (
         !skipAutoUpload &&
         getActiveAccessToken() &&
@@ -380,7 +342,7 @@ export function App() {
           .catch(() => setDriveSyncStatus('off'));
       }
     },
-    [refreshLibrary, refreshDrive]
+    [refreshDrive]
   );
 
   const handleFilesSelected = useCallback(
@@ -456,27 +418,6 @@ export function App() {
     []
   );
 
-  const handleUploadLocalEntryToDrive = useCallback(
-    async (entry: LibraryEntry) => {
-      if (!entry.files || entry.files.length !== 1) return;
-      setIsLoading(true);
-      setError(null);
-      setDriveBusyText(`Uploading ${entry.title} to Google Drive...`);
-      setDriveProgress(0);
-      try {
-        await uploadBookToDrive(entry.files[0], (pct) => setDriveProgress(pct));
-        await refreshDrive();
-      } catch (err) {
-        setError(err instanceof Error ? err.message : 'Failed to upload book to Google Drive.');
-      } finally {
-        setIsLoading(false);
-        setDriveBusyText(null);
-        setDriveProgress(null);
-      }
-    },
-    [refreshDrive]
-  );
-
   const handleLaunchDemo = useCallback(() => {
     setIsLoading(true);
     setError(null);
@@ -487,27 +428,6 @@ export function App() {
       setIsLoading(false);
     }
   }, [activateBook]);
-
-  const handleOpenLibraryEntry = useCallback(
-    async (entry: LibraryEntry) => {
-      if (entry.sourceType === 'demo') {
-        handleLaunchDemo();
-        return;
-      }
-      if (entry.files && entry.files.length > 0) {
-        await handleFilesSelected(entry.files);
-      }
-    },
-    [handleFilesSelected, handleLaunchDemo]
-  );
-
-  const handleDeleteLibraryEntry = useCallback(
-    async (id: string) => {
-      await deleteLibraryEntry(id);
-      refreshLibrary();
-    },
-    [refreshLibrary]
-  );
 
   const handleThemeChange = useCallback((nextTheme: ReadingTheme) => {
     setReadingTheme(nextTheme);
@@ -757,7 +677,6 @@ export function App() {
     return (
       <div className="aether-bg h-full w-full">
         <DropPortal
-          library={library}
           driveConfigured={driveConfigured}
           driveConnected={driveConnected}
           driveReconnecting={driveReconnecting}
@@ -770,10 +689,7 @@ export function App() {
           onRefreshDrive={refreshDrive}
           onOpenDriveBook={handleOpenDriveBook}
           onDeleteDriveBook={handleDeleteDriveBook}
-          onUploadLocalEntryToDrive={handleUploadLocalEntryToDrive}
           onFilesSelected={handleFilesSelected}
-          onOpenLibraryEntry={handleOpenLibraryEntry}
-          onDeleteLibraryEntry={handleDeleteLibraryEntry}
           onLaunchDemo={handleLaunchDemo}
           isLoading={isLoading}
           error={error}
@@ -841,7 +757,6 @@ export function App() {
           setDisplaySettingsOpen(false);
           book.destroy();
           setBook(null);
-          refreshLibrary();
           if (driveConnected) refreshDrive();
         }}
       />

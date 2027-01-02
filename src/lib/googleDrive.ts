@@ -356,6 +356,21 @@ export async function ensureLibraryFolder(): Promise<string> {
   return cachedFolderId;
 }
 
+const inFlightUploads = new Map<string, Promise<DriveBookFile>>();
+
+function normalizeBookName(name: string): string {
+  return name
+    .trim()
+    .toLowerCase()
+    .replace(/\s*\(\d+\)(?=\.[^.]+$)/, '')
+    .replace(/\s+/g, ' ');
+}
+
+function getFileExtension(name: string): string {
+  const match = name.toLowerCase().match(/\.[^.]+$/);
+  return match ? match[0] : '';
+}
+
 export async function listDriveBooks(): Promise<DriveBookFile[]> {
   const folderId = await ensureLibraryFolder();
   const q = encodeURIComponent(`'${folderId}' in parents and trashed = false`);
@@ -380,16 +395,33 @@ export async function listDriveBooks(): Promise<DriveBookFile[]> {
     }>;
   };
 
-  const books = (data.files || [])
-    .filter((f) => f.name !== SYNC_FILENAME && SUPPORTED_BOOK_RE.test(f.name))
-    .map((f) => ({
+  const seenNames = new Set<string>();
+  const seenSizeExt = new Set<string>();
+  const books: DriveBookFile[] = [];
+
+  for (const f of data.files || []) {
+    if (f.name === SYNC_FILENAME || !SUPPORTED_BOOK_RE.test(f.name)) continue;
+    const size = Number(f.size || '0');
+    const normName = normalizeBookName(f.name);
+    const sizeKey = size > 0 ? `${size}:${getFileExtension(f.name)}` : '';
+
+    // Deduplicate by normalized filename or identical byte size + extension (newest copy wins)
+    if (seenNames.has(normName) || (sizeKey && seenSizeExt.has(sizeKey))) {
+      continue;
+    }
+    seenNames.add(normName);
+    if (sizeKey) seenSizeExt.add(sizeKey);
+
+    books.push({
       id: f.id,
       name: f.name,
       mimeType: f.mimeType,
-      size: Number(f.size || '0'),
+      size,
       modifiedTime: f.modifiedTime,
       thumbnailLink: f.thumbnailLink,
-    }));
+    });
+  }
+
   saveCachedDriveBooks(books);
   return books;
 }
@@ -398,78 +430,101 @@ export async function uploadBookToDrive(
   file: File,
   onProgress?: (pct: number) => void
 ): Promise<DriveBookFile> {
-  const folderId = await ensureLibraryFolder();
-  const token = await ensureFreshToken();
+  const normName = normalizeBookName(file.name);
+  const fileExt = getFileExtension(file.name);
+  const dedupeKey = `${normName}::${file.size}`;
 
-  const existingBooks = await listDriveBooks();
-  const duplicate = existingBooks.find(
-    (b) => b.name === file.name && Math.abs(b.size - file.size) < 16
-  );
-  if (duplicate) {
-    onProgress?.(100);
-    return duplicate;
+  const existingFlight = inFlightUploads.get(dedupeKey);
+  if (existingFlight) {
+    return existingFlight;
   }
 
-  const initResp = await fetch(
-    `${DRIVE_UPLOAD_BASE}/files?uploadType=resumable&fields=id,name,mimeType,size,modifiedTime,thumbnailLink`,
-    {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${token}`,
-        'Content-Type': 'application/json; charset=UTF-8',
-        'X-Upload-Content-Type': file.type || 'application/octet-stream',
-        'X-Upload-Content-Length': String(file.size),
-      },
-      body: JSON.stringify({
-        name: file.name,
-        parents: [folderId],
-      }),
+  const uploadPromise = (async () => {
+    const folderId = await ensureLibraryFolder();
+    const token = await ensureFreshToken();
+
+    const existingBooks = await listDriveBooks();
+    const duplicate = existingBooks.find(
+      (b) =>
+        normalizeBookName(b.name) === normName ||
+        (file.size > 0 &&
+          b.size > 0 &&
+          Math.abs(b.size - file.size) < 16 &&
+          getFileExtension(b.name) === fileExt)
+    );
+    if (duplicate) {
+      onProgress?.(100);
+      return duplicate;
     }
-  );
 
-  if (!initResp.ok) {
-    throw new Error('Failed to start Google Drive upload.');
-  }
-
-  const uploadUrl = initResp.headers.get('Location');
-  if (!uploadUrl) {
-    throw new Error('Google Drive did not return a resumable upload session URL.');
-  }
-
-  return new Promise<DriveBookFile>((resolve, reject) => {
-    const xhr = new XMLHttpRequest();
-    xhr.open('PUT', uploadUrl, true);
-    xhr.setRequestHeader('Content-Type', file.type || 'application/octet-stream');
-
-    xhr.upload.onprogress = (e) => {
-      if (e.lengthComputable && onProgress) {
-        onProgress(Math.round((e.loaded / e.total) * 100));
+    const initResp = await fetch(
+      `${DRIVE_UPLOAD_BASE}/files?uploadType=resumable&fields=id,name,mimeType,size,modifiedTime,thumbnailLink`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json; charset=UTF-8',
+          'X-Upload-Content-Type': file.type || 'application/octet-stream',
+          'X-Upload-Content-Length': String(file.size),
+        },
+        body: JSON.stringify({
+          name: file.name,
+          parents: [folderId],
+        }),
       }
-    };
+    );
 
-    xhr.onload = () => {
-      if (xhr.status >= 200 && xhr.status < 300) {
-        try {
-          const raw = JSON.parse(xhr.responseText);
-          resolve({
-            id: raw.id,
-            name: raw.name,
-            mimeType: raw.mimeType,
-            size: Number(raw.size || file.size),
-            modifiedTime: raw.modifiedTime || new Date().toISOString(),
-            thumbnailLink: raw.thumbnailLink,
-          });
-        } catch {
-          reject(new Error('Invalid response after Google Drive upload.'));
+    if (!initResp.ok) {
+      throw new Error('Failed to start Google Drive upload.');
+    }
+
+    const uploadUrl = initResp.headers.get('Location');
+    if (!uploadUrl) {
+      throw new Error('Google Drive did not return a resumable upload session URL.');
+    }
+
+    return new Promise<DriveBookFile>((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('PUT', uploadUrl, true);
+      xhr.setRequestHeader('Content-Type', file.type || 'application/octet-stream');
+
+      xhr.upload.onprogress = (e) => {
+        if (e.lengthComputable && onProgress) {
+          onProgress(Math.round((e.loaded / e.total) * 100));
         }
-      } else {
-        reject(new Error(`Google Drive upload failed (HTTP ${xhr.status}).`));
-      }
-    };
+      };
 
-    xhr.onerror = () => reject(new Error('Network error while uploading to Google Drive.'));
-    xhr.send(file);
-  });
+      xhr.onload = () => {
+        if (xhr.status >= 200 && xhr.status < 300) {
+          try {
+            const raw = JSON.parse(xhr.responseText);
+            resolve({
+              id: raw.id,
+              name: raw.name,
+              mimeType: raw.mimeType,
+              size: Number(raw.size || file.size),
+              modifiedTime: raw.modifiedTime || new Date().toISOString(),
+              thumbnailLink: raw.thumbnailLink,
+            });
+          } catch {
+            reject(new Error('Invalid response after Google Drive upload.'));
+          }
+        } else {
+          reject(new Error(`Google Drive upload failed (HTTP ${xhr.status}).`));
+        }
+      };
+
+      xhr.onerror = () => reject(new Error('Network error while uploading to Google Drive.'));
+      xhr.send(file);
+    });
+  })();
+
+  inFlightUploads.set(dedupeKey, uploadPromise);
+  try {
+    return await uploadPromise;
+  } finally {
+    inFlightUploads.delete(dedupeKey);
+  }
 }
 
 export async function downloadDriveBook(

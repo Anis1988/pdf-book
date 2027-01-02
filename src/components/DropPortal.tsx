@@ -4,17 +4,15 @@ import {
   Cloud,
   CloudDownload,
   CloudOff,
-  CloudUpload,
   FolderOpen,
   RefreshCw,
   Sparkles,
   Trash2,
   Upload,
 } from 'lucide-react';
-import type { DriveBookFile, LibraryEntry } from '../types/book';
+import type { DriveBookFile } from '../types/book';
 
 interface DropPortalProps {
-  library: LibraryEntry[];
   driveConfigured: boolean;
   driveConnected: boolean;
   driveReconnecting: boolean;
@@ -27,10 +25,7 @@ interface DropPortalProps {
   onRefreshDrive: () => void;
   onOpenDriveBook: (file: DriveBookFile) => void;
   onDeleteDriveBook: (file: DriveBookFile) => void;
-  onUploadLocalEntryToDrive: (entry: LibraryEntry) => void;
   onFilesSelected: (files: File[]) => void;
-  onOpenLibraryEntry: (entry: LibraryEntry) => void;
-  onDeleteLibraryEntry: (id: string) => void;
   onLaunchDemo: () => void;
   isLoading: boolean;
   error: string | null;
@@ -43,7 +38,6 @@ function formatBytes(bytes: number): string {
 }
 
 export const DropPortal: React.FC<DropPortalProps> = ({
-  library,
   driveConfigured,
   driveConnected,
   driveReconnecting,
@@ -56,10 +50,7 @@ export const DropPortal: React.FC<DropPortalProps> = ({
   onRefreshDrive,
   onOpenDriveBook,
   onDeleteDriveBook,
-  onUploadLocalEntryToDrive,
   onFilesSelected,
-  onOpenLibraryEntry,
-  onDeleteLibraryEntry,
   onLaunchDemo,
   isLoading,
   error,
@@ -158,23 +149,22 @@ export const DropPortal: React.FC<DropPortalProps> = ({
             className="flex cursor-pointer items-center gap-2 rounded-lg border border-sky-400/30 bg-sky-400/10 px-3.5 py-2 text-sm font-medium text-sky-200 transition-colors duration-150 hover:border-sky-400/60 hover:bg-sky-400/20 disabled:opacity-50"
           >
             <Sparkles className="h-4 w-4 text-sky-300" />
-            <span className="hidden sm:inline">Try 1,200-page demo</span>
+            <span className="hidden sm:inline">Demo</span>
             <span className="sm:hidden">Demo</span>
           </button>
         </div>
       </header>
 
       <main className="relative z-10 mx-auto flex w-full max-w-5xl flex-1 flex-col items-center justify-center">
-        <div className="flex w-full max-w-2xl flex-col items-center text-center">
-          <h1 className="font-display text-4xl font-bold tracking-tight text-slate-50 sm:text-6xl">
-            Read massive books at light speed
+        <div className="flex w-full max-w-xl flex-col items-center text-center">
+          <h1 className="font-display text-3xl font-bold tracking-tight text-slate-50 sm:text-5xl">
+            Open any book
           </h1>
-          <p className="mt-4 max-w-lg text-base leading-relaxed text-slate-400">
-            Drop a 1,000+ page PDF, an image sequence, a CBZ/ZIP archive, or a Markdown file to turn
-            it into a 3D page-flipping book — locally or synced through your Google Drive.
+          <p className="mt-3 text-sm text-slate-400 sm:text-base">
+            Drop a PDF, CBZ, image album, or Markdown file to read right away.
           </p>
 
-          {/* Interactive Local Drop Portal (always available) */}
+          {/* Clean Drop Zone */}
           <div
             role="button"
             tabIndex={0}
@@ -185,7 +175,7 @@ export const DropPortal: React.FC<DropPortalProps> = ({
                 fileInputRef.current?.click();
               }
             }}
-            className={`glass-hud group relative mt-8 flex w-full cursor-pointer flex-col items-center justify-center rounded-2xl border-2 border-dashed px-8 py-12 transition-transform duration-200 ${
+            className={`glass-hud group relative mt-7 flex w-full cursor-pointer flex-col items-center justify-center rounded-2xl border-2 border-dashed px-8 py-10 transition-transform duration-200 ${
               isDragging
                 ? 'scale-[1.01] border-sky-400 bg-sky-950/35 shadow-[0_0_50px_rgba(56,189,248,0.25)]'
                 : 'border-slate-700/80 hover:border-sky-400/60'
@@ -200,21 +190,16 @@ export const DropPortal: React.FC<DropPortalProps> = ({
               className="hidden"
             />
 
-            <div className="flex h-14 w-14 items-center justify-center rounded-2xl border border-sky-400/30 bg-sky-400/10 text-sky-300 shadow-[0_0_30px_rgba(56,189,248,0.18)] transition-transform duration-200 group-hover:scale-105">
+            <div className="flex h-12 w-12 items-center justify-center rounded-2xl border border-sky-400/30 bg-sky-400/10 text-sky-300 transition-transform duration-200 group-hover:scale-105">
               {isLoading ? (
-                <div className="h-6 w-6 animate-spin rounded-full border-2 border-sky-400/30 border-t-sky-300" />
+                <div className="h-5 w-5 animate-spin rounded-full border-2 border-sky-400/30 border-t-sky-300" />
               ) : (
-                <Upload className="h-6 w-6" />
+                <Upload className="h-5 w-5" />
               )}
             </div>
 
-            <p className="font-display mt-4 text-xl font-semibold text-slate-100">
-              {driveBusyText || (isLoading ? 'Indexing book pages...' : 'Drop files here or click to open')}
-            </p>
-            <p className="mt-1.5 text-sm text-slate-400">
-              {driveConnected
-                ? 'Dropped PDFs, CBZs, and Markdown files open locally and sync to your AetherFolio Library in Google Drive'
-                : 'PDF, PNG, JPG, WebP, CBZ, ZIP, TXT, or Markdown — works 100% locally right in your browser'}
+            <p className="font-display mt-3.5 text-lg font-semibold text-slate-100">
+              {driveBusyText || (isLoading ? 'Opening book...' : 'Drop a file or click to browse')}
             </p>
 
             {driveProgress !== null && (
@@ -229,9 +214,9 @@ export const DropPortal: React.FC<DropPortalProps> = ({
               </div>
             )}
 
-            <div className="mt-5 flex items-center gap-2.5 text-sm font-medium text-sky-300">
-              <FolderOpen className="h-4 w-4" />
-              <span>Select one PDF or multiple image pages</span>
+            <div className="mt-4 flex items-center gap-2 text-xs font-medium text-sky-300">
+              <FolderOpen className="h-3.5 w-3.5" />
+              <span>PDF · CBZ · ZIP · Images · Markdown</span>
             </div>
           </div>
 
@@ -245,27 +230,26 @@ export const DropPortal: React.FC<DropPortalProps> = ({
           )}
         </div>
 
-        {/* Google Drive Cloud Shelf */}
+        {/* Cloud Library */}
         {driveConnected && (
-          <section className="mt-14 w-full">
+          <section className="mt-12 w-full">
             <div className="mb-5 flex items-center justify-between border-b border-slate-800/80 pb-3">
               <div className="flex items-center gap-2.5">
                 <Cloud className="h-5 w-5 text-sky-400" />
-                <h2 className="font-display text-xl font-semibold text-slate-100">
-                  Google Drive cloud shelf
+                <h2 className="font-display text-lg font-semibold text-slate-100">
+                  Your library
                 </h2>
               </div>
 
               <div className="flex items-center gap-2">
                 <span className="tabular-nums text-sm text-slate-400">
-                  {driveBooks.length} {driveBooks.length === 1 ? 'book' : 'books'} in AetherFolio
-                  Library
+                  {driveBooks.length} {driveBooks.length === 1 ? 'book' : 'books'}
                 </span>
                 <button
                   type="button"
                   onClick={onRefreshDrive}
                   disabled={isLoading}
-                  title="Refresh Google Drive shelf"
+                  title="Refresh Google Drive library"
                   className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-slate-400 transition-colors duration-150 hover:bg-white/8 hover:text-sky-300 disabled:opacity-40"
                 >
                   <RefreshCw className="h-4 w-4" />
@@ -275,14 +259,12 @@ export const DropPortal: React.FC<DropPortalProps> = ({
 
             {driveBooks.length === 0 ? (
               <div className="glass-hud flex flex-col items-center justify-center rounded-2xl border border-slate-800/90 px-6 py-10 text-center">
-                <CloudOff className="h-8 w-8 text-slate-500" />
+                <CloudOff className="h-7 w-7 text-slate-500" />
                 <p className="mt-3 text-sm text-slate-300">
-                  Your <span className="text-sky-300">AetherFolio Library</span> folder in Google
-                  Drive is empty.
+                  No books in <span className="text-sky-300">AetherFolio Library</span> yet.
                 </p>
                 <p className="mt-1 text-xs text-slate-400">
-                  Drop a PDF above or add books directly into that folder in Google Drive to read
-                  them on any device.
+                  Drop a book above to open and sync it automatically.
                 </p>
               </div>
             ) : (
@@ -340,107 +322,6 @@ export const DropPortal: React.FC<DropPortalProps> = ({
                 ))}
               </div>
             )}
-          </section>
-        )}
-
-        {/* 3D Local Bookshelf (IndexedDB Library) */}
-        {library.length > 0 && (
-          <section className="mt-14 w-full">
-            <div className="mb-5 flex items-baseline justify-between border-b border-slate-800/80 pb-3">
-              <h2 className="font-display text-xl font-semibold text-slate-100">
-                Your local shelf
-              </h2>
-              <span className="tabular-nums text-sm text-slate-400">
-                {library.length} {library.length === 1 ? 'book' : 'books'} on this device
-              </span>
-            </div>
-
-            <div className="grid grid-cols-2 gap-6 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
-              {library.map((entry) => {
-                const pct =
-                  entry.pageCount > 1
-                    ? Math.round(((entry.lastPage - 1) / (entry.pageCount - 1)) * 100)
-                    : 100;
-                const canReopen = entry.sourceType === 'demo' || Boolean(entry.files?.length);
-                const canUploadToDrive =
-                  driveConnected &&
-                  entry.sourceType !== 'demo' &&
-                  entry.sourceType !== 'images' &&
-                  Boolean(entry.files && entry.files.length === 1);
-
-                return (
-                  <div key={entry.id} className="group relative flex flex-col">
-                    <button
-                      type="button"
-                      onClick={() => onOpenLibraryEntry(entry)}
-                      disabled={isLoading || !canReopen}
-                      className="shelf-book-card relative aspect-[3/4] w-full cursor-pointer overflow-hidden rounded-r-lg rounded-l-xs border border-sky-400/20 bg-[#0b1222] text-left disabled:cursor-not-allowed disabled:opacity-60"
-                    >
-                      {entry.coverDataUrl ? (
-                        <img
-                          src={entry.coverDataUrl}
-                          alt={entry.title}
-                          className="h-full w-full object-cover"
-                        />
-                      ) : (
-                        <div className="flex h-full w-full items-center justify-center bg-gradient-to-br from-slate-900 to-sky-950/60 p-4">
-                          <BookOpen className="h-10 w-10 text-sky-400/40" />
-                        </div>
-                      )}
-
-                      <div className="pointer-events-none absolute inset-y-0 left-0 w-3 bg-gradient-to-r from-black/55 via-white/10 to-transparent" />
-
-                      <div className="pointer-events-none absolute inset-x-0 bottom-0 h-1 bg-slate-950/80">
-                        <div
-                          style={{ width: `${Math.max(4, pct)}%` }}
-                          className="h-full bg-gradient-to-r from-sky-500 to-cyan-300"
-                        />
-                      </div>
-                    </button>
-
-                    <div className="absolute top-2 right-2 flex items-center gap-1 opacity-0 transition-opacity duration-150 group-hover:opacity-100">
-                      {canUploadToDrive && (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onUploadLocalEntryToDrive(entry);
-                          }}
-                          title="Sync this book to Google Drive"
-                          className="glass-hud flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-sky-300 hover:border-sky-400/60 hover:bg-sky-400/20"
-                        >
-                          <CloudUpload className="h-3.5 w-3.5" />
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onDeleteLibraryEntry(entry.id);
-                        }}
-                        aria-label={`Remove ${entry.title} from local shelf`}
-                        className="glass-hud flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-slate-300 hover:border-rose-400/50 hover:text-rose-300"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-
-                    <div className="mt-2.5 px-0.5">
-                      <p
-                        className="truncate text-sm font-medium text-slate-200"
-                        title={entry.title}
-                      >
-                        {entry.title}
-                      </p>
-                      <p className="tabular-nums mt-0.5 text-xs text-slate-400">
-                        p. {entry.lastPage.toLocaleString()} / {entry.pageCount.toLocaleString()}
-                        {!canReopen ? ' (re-drop file)' : ''}
-                      </p>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
           </section>
         )}
       </main>
